@@ -11,6 +11,10 @@
    See the README file in the top-level LAMMPS directory.
 ------------------------------------------------------------------------- */
 
+/* ----------------------------------------------------------------------
+   Contributing author: Xiaoli Yan, Argonne National Laboratory (xyan11@anl.gov)
+------------------------------------------------------------------------- */
+
 #ifdef PAIR_CLASS
 // clang-format off
 PairStyle(uma,PairUMA);
@@ -36,8 +40,8 @@ namespace LAMMPS_NS {
 
 class PairUMA : public Pair {
  public:
-  // Mirrors GPU/INTEL package naming: mixed = FP32 pos/energy + FP64 forces;
-  // double = FP64 pos/energy/forces accumulation path for positions+energy.
+  // Supported: PRECISION_DOUBLE (FP64 positions, energy, forces).
+  // PRECISION_MIXED is retained only so older inputs fail with a clear error.
   enum Precision { PRECISION_MIXED = 0, PRECISION_DOUBLE = 1 };
 
   PairUMA(class LAMMPS *);

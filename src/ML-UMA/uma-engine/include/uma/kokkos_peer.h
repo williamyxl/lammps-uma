@@ -3,9 +3,9 @@
 // Same-node peer collectives for native UMA graph-parallel (no MPI / no c10d).
 // Semantics mirror FairChem gp_utils gather/reduce used in escn_md(_block).
 //
-// Transport: CUDA peer memcpy + device synchronize (Kokkos fence analogue from
-// src/KOKKOS/comm_kokkos.cpp: fence before/after device ptr traffic). Host
-// staging (.to) remains as fallback when peer access is unavailable.
+// The namespace name `kokkos_peer` is historical. This is NOT LAMMPS PKG_KOKKOS
+// and is not used by pair_style uma as a Kokkos pair. Transport is CUDA/XPU
+// peer memcpy + device synchronize; host staging (.to) is the fallback.
 
 #include <algorithm>
 #include <condition_variable>

@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Write a LAMMPS data file for perturbed rocksalt NaCl NxNxN.
 
-BIT-IDENTICAL geometry + atom ordering to the ASE-GP oracle builder
-(hen/scripts/fxpu_1node_ef_atoms.py:build_nacl_rocksalt): nested ix,iy,iz loops,
+BIT-IDENTICAL geometry + atom ordering to the ASE-GP oracle NaCl rocksalt
+builder: nested ix,iy,iz loops,
 Na (4) then Cl (4) per conventional cell, a=5.64, rattle 0.05, seed 0. Atom id
 i+1 corresponds to oracle row i, so parity_vs_asegp.py (sorts LAMMPS by id) lines
 up atom-for-atom with forces_w12.npy.

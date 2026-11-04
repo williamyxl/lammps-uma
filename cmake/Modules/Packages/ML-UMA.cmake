@@ -48,10 +48,6 @@ if(EXISTS "${_VESIN_ROOT}/lib/libvesin_torch.so")
 endif()
 
 
-# Do NOT set -DPREC_POS/FORCE/ENERGY on this LAMMPS tag: it lacks KOKKOS_PREC=mixed
-# and those macros break Kokkos atom/comm types. Mixed precision is enforced in the
-# pair↔engine path (FP32 positions/energy, FP64 forces) instead.
-
 message(STATUS "ML-UMA: linked uma_engine from ${UMA_ENGINE_ROOT}")
 message(STATUS "ML-UMA: Torch from ${TORCH_INSTALL_PREFIX}")
-message(STATUS "ML-UMA: mixed prec via pair/engine casts (pos/energy FP32, forces FP64)")
+message(STATUS "ML-UMA: pair_style uma is FP64-only (LibTorch artifact must be float64)")

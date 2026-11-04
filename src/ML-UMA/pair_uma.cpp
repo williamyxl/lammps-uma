@@ -12,7 +12,7 @@
 ------------------------------------------------------------------------- */
 
 /* ----------------------------------------------------------------------
-   Contributing author: UMA LibTorch integration (uma-lmp)
+   Contributing author: Xiaoli Yan, Argonne National Laboratory (xyan11@anl.gov)
 ------------------------------------------------------------------------- */
 
 #include "pair_uma.h"
@@ -42,10 +42,6 @@
 #endif
 #include <cstdio>
 #include <unistd.h>
-
-#ifdef LMP_KOKKOS
-#include "kokkos.h"
-#endif
 
 #include <algorithm>  // std::stable_sort for the multi-node tag ordering
 #include <limits>     // P7.2: int32 overflow guard on atom->natoms
@@ -108,9 +104,9 @@ PairUMA::PairUMA(LAMMPS *lmp) : Pair(lmp)
   map = nullptr;
   predictor = nullptr;
   mpi_peer = nullptr;
-  gpus_per_node = 4;  // Polaris default; override via UMA_GPUS_PER_NODE
+  gpus_per_node = 4;  // override via UMA_GPUS_PER_NODE
   cutoff = 6.0;
-  precision = PRECISION_MIXED;
+  precision = PRECISION_DOUBLE;
   num_devices = 1;
   devices_explicit = false;
   mn_world = 1;
@@ -494,11 +490,11 @@ void PairUMA::run_compute_gp(int /*eflag*/, int /*vflag*/, int nlocal, bool use_
 
 void PairUMA::settings(int narg, char **arg)
 {
-  // pair_style uma/kk [precision mixed|double] [devices N]
-  // Default: mixed (FP32 positions/energy, FP64 forces) — same naming as GPU/INTEL.
-  // Default devices=1 (traced LibTorch). If devices omitted and Kokkos ngpus>1,
-  // load_predictor() auto-sets devices=ngpus.
-  precision = PRECISION_MIXED;
+  // pair_style uma [precision double] [devices N]
+  // FP64 only. "precision mixed" is refused: the default neighbor-list path
+  // requires double, multi-node/DD require double, and FP64 artifacts reject
+  // a float32 compute dtype in Predictor::set_compute_dtype().
+  precision = PRECISION_DOUBLE;
   num_devices = 1;
   devices_explicit = false;
 
@@ -507,11 +503,13 @@ void PairUMA::settings(int narg, char **arg)
     if (strcmp(arg[iarg], "precision") == 0) {
       if (iarg + 2 > narg) error->all(FLERR, "Illegal pair_style uma command");
       if (strcmp(arg[iarg + 1], "mixed") == 0)
-        precision = PRECISION_MIXED;
+        error->all(FLERR,
+                   "Pair style uma: precision mixed is not supported; use "
+                   "precision double with an FP64 TorchScript artifact");
       else if (strcmp(arg[iarg + 1], "double") == 0)
         precision = PRECISION_DOUBLE;
       else
-        error->all(FLERR, "Illegal pair_style uma precision {}; expected mixed or double",
+        error->all(FLERR, "Illegal pair_style uma precision {}; expected double",
                    arg[iarg + 1]);
       iarg += 2;
     } else if (strcmp(arg[iarg], "devices") == 0) {
@@ -521,13 +519,13 @@ void PairUMA::settings(int narg, char **arg)
         error->all(FLERR, "Illegal pair_style uma devices {}; must be >= 1", num_devices);
       devices_explicit = true;
       iarg += 2;
-    } else if (strcmp(arg[iarg], "mixed") == 0) {
-      // bare token alias (optional)
-      precision = PRECISION_MIXED;
-      iarg += 1;
     } else if (strcmp(arg[iarg], "double") == 0) {
       precision = PRECISION_DOUBLE;
       iarg += 1;
+    } else if (strcmp(arg[iarg], "mixed") == 0) {
+      error->all(FLERR,
+                 "Pair style uma: precision mixed is not supported; use "
+                 "precision double with an FP64 TorchScript artifact");
     } else {
       error->all(FLERR, "Illegal pair_style uma command");
     }
@@ -676,7 +674,7 @@ bool PairUMA::init_mpi_peer()
     const int mn_w = comm->nprocs;   // world SIZE (not the MPI_Comm `world`)
     const int rank = comm->me;
 
-    // GPUs per node: env override else default (Polaris = 4).
+    // GPUs/tiles per node: env override else default 4.
     gpus_per_node = 4;
     if (const char *e = std::getenv("UMA_GPUS_PER_NODE")) {
       const int v = atoi(e);
@@ -759,18 +757,6 @@ void PairUMA::load_predictor()
   if (init_mpi_peer()) return;  // A5: multi-node edge-parallel peer built
 
   try {
-    if (!devices_explicit) {
-#ifdef LMP_KOKKOS
-      if (lmp->kokkos && lmp->kokkos->ngpus > 1) {
-        num_devices = lmp->kokkos->ngpus;
-        utils::logmesg(lmp,
-                       "Pair uma: devices auto-set to Kokkos ngpus={} "
-                       "(omit devices N to keep this; pass devices 1 to force traced)\n",
-                       num_devices);
-      }
-#endif
-    }
-
     // For devices>1 fork the GP worker before any parent CUDA init.
     // A5: single-tile device pick is now uma_select_compute_device() (same logic).
     torch::Device device = (num_devices <= 1)
@@ -796,7 +782,7 @@ void PairUMA::load_predictor()
       if ((py && py[0] == '1') || (ray && ray[0] == '1'))
         gp_label = "python_optin";
       else
-        gp_label = "kokkos_libtorch_vesin";
+        gp_label = "libtorch_vesin";
     }
     utils::logmesg(lmp,
                    "Pair uma: loaded artifact '{}' cutoff={:.3f} device={} precision={} "

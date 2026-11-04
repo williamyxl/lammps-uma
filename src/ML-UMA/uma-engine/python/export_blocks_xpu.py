@@ -100,9 +100,6 @@ import torch
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-# G15/S7: resolve the hen shim/patches root via UMA_HEN_ROOT (no hardcoded path).
-from uma_hen import add_hen_to_syspath  # noqa: E402
-HEN = add_hen_to_syspath()
 
 
 def build_nacl(n, rattle=0.05, seed=0):
@@ -832,8 +829,12 @@ def make_ckpt_forward(backbone, submodules, edge_ac_chunk=None):
 def main() -> int:
     ckpt_s = os.environ.get("UMA_CHECKPOINT") or os.environ.get("UMA_CKPT") or ""
     if ckpt_s in ("", "0", "1"):
-        ckpt_s = str(HEN / "uma-cache" / "uma-s-1p2.pt")
+        raise SystemExit(
+            "export_blocks_xpu: set UMA_CHECKPOINT to the FairChem UMA .pt file "
+            "(the only allowed extra-repo input).")
     ckpt = Path(ckpt_s)
+    if not ckpt.is_file():
+        raise SystemExit(f"export_blocks_xpu: checkpoint not found: {ckpt}")
     task = os.environ.get("UMA_TASK", "omat")
     out_root = Path(os.environ["OUT"]); out_root.mkdir(parents=True, exist_ok=True)
     n_list = [int(x) for x in os.environ.get("N_LIST", "2").split(",") if x.strip()]
@@ -911,12 +912,14 @@ def main() -> int:
         from fairchem_xpu_parallel import patch_fairchem_xpu_device
         patch_fairchem_xpu_device()
     except Exception as exc:  # noqa: BLE001
-        # P5'.5: required to place fairchem tensors on the XPU during tracing on the
-        # XPU device path. Fail loudly (override: UMA_ALLOW_MISSING_PATCHES=1).
+        # Optional FairChem XPU device enablement. This tree does not vendor the
+        # ANL hen/ shim; stock fairchem-core on CUDA does not need it.
         if trace_dev == "xpu" and not _allow_missing:
             raise RuntimeError(
-                f"patch_fairchem_xpu_device (required for TRACE_DEV=xpu) failed: "
-                f"{exc}. Set UMA_ALLOW_MISSING_PATCHES=1 to override.") from exc
+                f"FairChem XPU device patch failed ({exc}). Use a FairChem build "
+                f"that lists device 'xpu', or export on CUDA. This package does "
+                f"not depend on a sibling hen/ tree. "
+                f"Set UMA_ALLOW_MISSING_PATCHES=1 to override.") from exc
         print(f"WARN patch_fairchem_xpu_device: {exc}", flush=True)
 
     def settings_for():

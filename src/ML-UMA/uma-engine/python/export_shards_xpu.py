@@ -13,7 +13,7 @@ module loads onto XPU at runtime). Carries the single-tile campaign fixes:
   - merge_mole OFF (Phase 3b: energy-exact)
 
 Env:
-  UMA_CKPT   (default hen uma-s-1p2.pt)
+  UMA_CHECKPOINT / UMA_CKPT  (required; FairChem UMA .pt)
   UMA_TASK   (default omat)
   OUT        artifact dir (writes shards + metadata.json)
   N_LIST     comma NxNxN sizes to export shards for (default "4")
@@ -32,9 +32,6 @@ import torch
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-# G15/S7: resolve the hen shim/patches root via UMA_HEN_ROOT (no hardcoded path).
-from uma_hen import add_hen_to_syspath  # noqa: E402
-HEN = add_hen_to_syspath()
 
 
 def build_nacl(n, rattle=0.05, seed=0):
@@ -61,7 +58,14 @@ def build_nacl(n, rattle=0.05, seed=0):
 
 
 def main() -> int:
-    ckpt = Path(os.environ.get("UMA_CKPT", str(HEN / "uma-cache" / "uma-s-1p2.pt")))
+    ckpt_s = os.environ.get("UMA_CHECKPOINT") or os.environ.get("UMA_CKPT") or ""
+    if not ckpt_s:
+        raise SystemExit(
+            "export_shards_xpu: set UMA_CHECKPOINT to the FairChem UMA .pt file "
+            "(the only allowed extra-repo input).")
+    ckpt = Path(ckpt_s)
+    if not ckpt.is_file():
+        raise SystemExit(f"export_shards_xpu: checkpoint not found: {ckpt}")
     task = os.environ.get("UMA_TASK", "omat")
     out = Path(os.environ["OUT"]); out.mkdir(parents=True, exist_ok=True)
     n_list = [int(x) for x in os.environ.get("N_LIST", "4").split(",") if x.strip()]
@@ -115,8 +119,10 @@ def main() -> int:
         # XPU device path; fail loudly there (override UMA_ALLOW_MISSING_PATCHES=1).
         if trace_dev == "xpu" and not _allow_missing:
             raise RuntimeError(
-                f"patch_fairchem_xpu_device (required for TRACE_DEV=xpu shard "
-                f"export) failed: {exc}. Set UMA_ALLOW_MISSING_PATCHES=1 to override."
+                f"FairChem XPU device patch failed ({exc}). Use a FairChem build "
+                f"that lists device 'xpu', or TRACE_DEV=cpu. This package does "
+                f"not depend on a sibling hen/ tree. "
+                f"Set UMA_ALLOW_MISSING_PATCHES=1 to override."
             ) from exc
         print(f"WARN patch_fairchem_xpu_device: {exc}", flush=True)
 

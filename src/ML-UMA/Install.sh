@@ -26,9 +26,3 @@ action() {
 
 action pair_uma.cpp
 action pair_uma.h
-
-# P3.6: the KOKKOS variant (pair_uma_kokkos.{cpp,h}, the `uma/kk` style) is
-# installed by src/KOKKOS/Install.sh (guarded on pair_uma.cpp), matching how every
-# other KOKKOS-accelerated pair style is handled. The previous no-op (`:`) block
-# here NEVER installed the Kokkos files, so `uma/kk` was silently unavailable via
-# the standard `make yes-kokkos yes-ml-uma` path. Do NOT re-add a copy here.

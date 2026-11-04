@@ -16,7 +16,7 @@ set -uo pipefail
 LU="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 ENG="${LU}/src/ML-UMA/uma-engine"
 OUT="${UMA_TOY_ARTIFACT:-${LU}/ci/.toy_artifact}"
-CKPT="${UMA_CHECKPOINT:-${HEN:-/lus/flare/projects/MatSciAI/xiaoliyan/workdir/hen}/uma-cache/uma-s-1p2.pt}"
+CKPT="${UMA_CHECKPOINT:-}"
 BASE_META="${UMA_TOY_BASE_META:-}"
 
 REQUIRE="${UMA_CI_REQUIRE_TOY:-0}"; [ "${1:-}" = "--strict" ] && REQUIRE=1

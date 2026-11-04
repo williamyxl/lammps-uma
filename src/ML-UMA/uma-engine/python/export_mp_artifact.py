@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Export per-rank TorchScript UMA modules with uma_peer collective ops.
 
-Build-time only (FairChem Python). Runtime is C++ LibTorch + kokkos_peer.
+Build-time only (FairChem Python). Runtime is C++ LibTorch peer collectives.
 
 Writes into an artifact dir (e.g. artifacts/uma-s-1p2-omat-f64/):
   model_mp_w{N}_r{R}.pt   — traced EnergyExportWrapper with GP path baked for rank R

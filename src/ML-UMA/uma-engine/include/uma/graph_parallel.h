@@ -55,7 +55,7 @@ class GraphParallelRuntime {
 
   int num_devices_ = 1;
   std::string checkpoint_;
-  std::string backend_ = "kokkos_libtorch_vesin";
+  std::string backend_ = "libtorch_vesin";
   pid_t child_pid_ = -1;
   int to_child_fd_ = -1;    // parent writes
   int from_child_fd_ = -1;  // parent reads

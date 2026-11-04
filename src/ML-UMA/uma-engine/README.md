@@ -79,4 +79,4 @@ PYTHONPATH=$ENG/python:$PYTHONPATH python $ENG/python/parity_nacl.py \
 | Mode | Artifact | Status |
 |------|----------|--------|
 | `precision double` | `uma-s-1p2-<task>-f64` | **use this** |
-| `precision mixed` | `uma-s-1p2-<task>` (FP32 graph) | **disabled** for campaigns |
+| `precision mixed` | (none) | **refused** by `pair_style uma` |

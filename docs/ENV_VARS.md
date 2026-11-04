@@ -2,8 +2,7 @@
 
 This is the authoritative catalog of every `UMA_*` (and related) environment
 variable the ML-UMA package reads, at **runtime** (the C++ `pair_style uma` engine)
-and at **export/CI** time (the Python exporter and gate scripts). Maintained as
-part of P4.1/P6.1 (`docs/CODE_QUALITY.md`).
+and at **export/CI** time (the Python exporter and gate scripts).
 
 Status (audit 2026-08-31, E3): there is **no `UmaConfig` struct** — env vars are
 read at their point of use via `getenv`/`uma_env_bool`; the `PairUMA` ctor echoes a
@@ -30,7 +29,7 @@ is **not** listed in this file. Keep this catalog in sync when adding a var.
 | `UMA_ALLOW_LEGACY_METADATA` | 0/1 | 0 | **P4'.1**: accept a `metadata.json` without `metadata_version>=2` (pre-Sprint-5 artifacts). Off ⇒ such artifacts are rejected. |
 | `UMA_ALLOW_FAIRCHEM_MISMATCH` | 0/1 | 0 | **P5'.1**: allow export with a fairchem/torch version different from the pinned one (`trace_patch`). |
 | `UMA_COMPUTE_VIRIAL` | 0/1 | **auto** | **P0'.1 step 2 / A10**: single-tile stress/virial (pos+cell autograd) → NPT. **Now AUTO-ENABLED** when a barostat (`fix npt/nph/…`) is present on a single tile with AC off (the new default), so NPT works out of the box. Set to `0` to force off; refused on the GP/DD path and when AC is explicitly on. |
-| ⚠ `UMA_SKIP_FORCE_GP_REDUCE` | 0/1 | 0 | **CHANGES NUMERICS.** Skip the cross-rank force all-reduce on the GP path (`kokkos_gp_runtime.py`, debug/perf only) → forces are per-shard, NOT the full system. Do not use for production. |
+| ⚠ `UMA_SKIP_FORCE_GP_REDUCE` | 0/1 | 0 | **CHANGES NUMERICS.** Skip the cross-rank force all-reduce on the GP path (debug/perf only) → forces are per-shard, NOT the full system. Do not use for production. |
 
 ## 2. Runtime — performance / debug (may be read per-step; informational)
 
@@ -63,8 +62,7 @@ backward), `UMA_EDGE_PAD_E` (override traced edge-pad cap), `UMA_CUDA_GRAPH_WARM
 
 | Variable | Type | Default | Meaning |
 |---|---|---|---|
-| `UMA_GPUS_PER_NODE` | int | 4 | GPUs per node for local-rank device binding (GP). |
-| `UMA_HEN_ROOT` | path | (repo `../hen`) | **G15/S7**: root of the `hen` shim/patches checkout used by the export/worker layer. Resolved via `uma_hen.py` (env → `hen` sibling of the repo → loud `FileNotFoundError`); replaced 4 hardcoded absolute-path sites. |
+| `UMA_GPUS_PER_NODE` | int | 4 | GPUs/tiles per node for local-rank device binding (GP). |
 | `UMA_PYTHON` / `UMA_PYTHON_GP_WORKER` | path | (auto) | Python interpreter / GP worker script for the eager FairChem devices>1 path. |
 | `UMA_GP_WORKER` / `UMA_LIBTORCH_MP_WORKER` | path | (auto) | Worker binary/script overrides. |
 | `UMA_ALLOW_RAY_GP` / `UMA_FORBID_RAY_GP` | 0/1 | 0 | Ray-based GP fallback opt-in/opt-out (**scheduled for removal, P3.1**). |
@@ -86,7 +84,7 @@ by the validated GP-over-MPI production path.
 Per P4.1, the following are (being) promoted to `pair_style uma` / `pair_coeff`
 keywords; the env var remains as an override:
 
-- `precision {mixed|double}` — was implicit; now a `pair_style` keyword.
+- `precision double` — required. `precision mixed` is refused.
 - `devices N` — GP device count.
 - (planned) `UMA_DD`, `UMA_ENGINE_BUILD_GRAPH`, `UMA_DD_EDGE_CAP`,
   `UMA_GPUS_PER_NODE` as keywords.

@@ -7,8 +7,7 @@
 # (graph_shard_smoke = GP node-partition coverage, P1.6). This proves the C++ core
 # compiles + the registered CTest passes without a compute node.
 #
-# Usage (login node, fxpu activated):
-#   source /lus/flare/projects/MatSciAI/xiaoliyan/workdir/hen/scripts/activate_fxpu.sh
+# Usage (login node, LibTorch CPU env activated):
 #   bash ci/tier2_cpu_build.sh
 #
 # E.10.2 (audit rev 9): by default a missing env/cmake prints SKIP and exits 0

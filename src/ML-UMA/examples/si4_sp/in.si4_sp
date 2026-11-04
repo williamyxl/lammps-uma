@@ -1,4 +1,4 @@
-# UMA / omat Si diamond 4x4x4 single-point (Kokkos CUDA)
+# UMA / omat Si diamond 4x4x4 single-point
 # Geometry: a = 5.43 * 1.01 Å, uniform-box rattle δ=0.10 Å seed=0
 # (frozen from examples/nacl_n3_final_table/structure_si4_rattle.npz)
 
@@ -10,7 +10,7 @@ read_data       data.lmp
 
 variable        uma_art string ../../uma-engine/artifacts/uma-s-1p2-omat
 
-pair_style      uma/kk precision mixed
+pair_style      uma precision double
 pair_coeff      * * ${uma_art} Si
 newton          off
 

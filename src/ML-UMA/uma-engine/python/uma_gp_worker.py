@@ -102,17 +102,15 @@ class WorkerState:
 
         import torch
 
-        # Device selection: Intel XPU (Aurora) > CUDA > CPU. On XPU, apply the
-        # hen patches (XPU device allowlist for MLIPPredictUnit + the FP64
-        # prepare_wigner edge-chunk fix that restores correct backward forces at
-        # large edge counts, NaCl N>=10). See hen/docs/finding_xpu_ag_fd_cliff.
+        # Device selection: Intel XPU > CUDA > CPU. This worker uses stock
+        # fairchem-core; it does not import a sibling hen/ tree.
         xpu_ok = hasattr(torch, "xpu") and torch.xpu.is_available()
         if xpu_ok:
-            # G15/S7: hen shim via UMA_HEN_ROOT (no hardcoded machine path).
-            from uma_hen import add_hen_to_syspath
-            add_hen_to_syspath()
-            from fairchem_xpu_parallel import patch_fairchem_xpu_device
-            patch_fairchem_xpu_device()
+            try:
+                from fairchem_xpu_parallel import patch_fairchem_xpu_device
+                patch_fairchem_xpu_device()
+            except ImportError:
+                pass
             device = "xpu"
         elif torch.cuda.is_available():
             device = "cuda"
@@ -136,7 +134,7 @@ class WorkerState:
             inference_settings=settings,
             workers=workers,
         )
-        # Enforce FP64 module cast on XPU (matches the hen eager path).
+        # Enforce FP64 module cast on XPU.
         if dtype == "float64":
             for attr in ("model", "module", "_module"):
                 mod = getattr(self.predictor, attr, None)

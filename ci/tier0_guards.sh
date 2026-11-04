@@ -118,19 +118,17 @@ else say "  FAIL: $lib_fp library file(s) with foreign paths:"; \
        | grep -vE "/(tests|docs)/|/spike_|/attic/" | sed 's/^/    /'; \
       hard_fail=$((hard_fail+lib_fp)); fi
 
-# ---- HARD 4b: no hardcoded absolute user-workdir/hen path in ANY library python -
-# G15/S7 (audit rev 16): the production exporters hardcoded another user's absolute
-# `/lus/.../<user>/workdir/hen` path — a portability defect the FOREIGN pattern above
-# missed (it is a current-machine project path, not a "foreign" one) and that HARD 4
-# excluded for spike_*. Ban hardcoded absolute .../workdir/hen literals in ALL
-# uma-engine python (spike included); use UMA_HEN_ROOT (uma_hen.py) instead.
-hdr "HARD: no hardcoded absolute .../workdir/hen path in library python [G15/S7]"
-hen_hard=$(grep -rlE '"/[^"]*/workdir/hen' src/ML-UMA/uma-engine/python 2>/dev/null \
-             | grep -v "/uma_hen.py" | wc -l | tr -d ' ')
-if [ "$hen_hard" -eq 0 ]; then say "  OK: no hardcoded hen path (uses UMA_HEN_ROOT)"
-else say "  FAIL: $hen_hard python file(s) hardcode an absolute workdir/hen path:"; \
-     grep -rlE '"/[^"]*/workdir/hen' src/ML-UMA/uma-engine/python 2>/dev/null \
-       | grep -v "/uma_hen.py" | sed 's/^/    /'; hard_fail=$((hard_fail+hen_hard)); fi
+# ---- HARD 4b: no hen/ tree coupling in library python ----
+# Release tree may load only a user-supplied checkpoint file from outside the
+# repo. Ban UMA_HEN_ROOT, uma_hen, and absolute .../workdir/hen paths.
+hdr "HARD: no hen/ checkout coupling in library python"
+hen_hits=$(grep -rlnE 'UMA_HEN_ROOT|uma_hen|workdir/hen' src/ML-UMA/uma-engine/python \
+             src/ML-UMA/pair_uma.cpp src/ML-UMA/pair_uma.h 2>/dev/null | wc -l | tr -d ' ')
+if [ "$hen_hits" -eq 0 ]; then say "  OK: no hen/ coupling"
+else say "  FAIL: $hen_hits file(s) still reference hen/:"; \
+     grep -rlnE 'UMA_HEN_ROOT|uma_hen|workdir/hen' src/ML-UMA/uma-engine/python \
+       src/ML-UMA/pair_uma.cpp src/ML-UMA/pair_uma.h 2>/dev/null | sed 's/^/    /'; \
+     hard_fail=$((hard_fail+hen_hits)); fi
 
 # ---- HARD 5: every UMA_* env var read in library source is documented (E3) --
 # Grep the compiled library source for getenv("UMA_*") / environ["UMA_*"] and fail

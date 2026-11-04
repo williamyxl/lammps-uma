@@ -52,7 +52,7 @@ class LibtorchMpRuntime {
   int num_devices_ = 1;
   ArtifactMetadata metadata_;
   torch::ScalarType compute_dtype_ = torch::kFloat64;
-  std::string backend_ = "kokkos_libtorch_vesin";
+  std::string backend_ = "libtorch_vesin";
   std::unique_ptr<Impl> impl_;
   torch::Tensor element_refs_;
 

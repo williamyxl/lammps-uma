@@ -115,8 +115,8 @@ bool prefer_python_gp_worker() {
   return false;
 }
 
-bool prefer_native_kokkos_gp_worker() {
-  // Used only when Python worker is selected: prefer uma_native_gp_worker.py
+bool prefer_native_gp_worker() {
+  // Used only when Python worker is selected: prefer the native GP worker
   // over Ray unless UMA_ALLOW_RAY_GP=1.
   if (const char* e = std::getenv("UMA_ALLOW_RAY_GP")) {
     if (e[0] == '1' && e[1] == '\0') return false;
@@ -129,7 +129,7 @@ std::string resolve_gp_worker_script() {
     if (*e && file_exists(e)) return e;
   }
 
-  const bool native = prefer_native_kokkos_gp_worker();
+  const bool native = prefer_native_gp_worker();
   const char* native_name = "uma_native_gp_worker.py";
   const char* ray_name = "uma_gp_worker.py";
   const char* primary = native ? native_name : ray_name;
@@ -273,7 +273,7 @@ std::unique_ptr<GraphParallelRuntime> GraphParallelRuntime::create(
 
   const std::string default_backend =
       (script.find("uma_native_gp_worker") != std::string::npos)
-          ? "kokkos_peer_thread_gp"
+          ? "libtorch_peer_thread_gp"
           : "fairchem_eager_python";
   auto rt = std::unique_ptr<GraphParallelRuntime>(
       new GraphParallelRuntime(num_devices, checkpoint, default_backend));

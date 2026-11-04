@@ -1,4 +1,4 @@
-# UMA / omat Al fcc 3x3x3 single-point (Kokkos CUDA)
+# UMA / omat Al fcc 3x3x3 single-point
 # Geometry: a = 4.05 * 1.01 Å, ideal sites
 
 units           metal
@@ -9,7 +9,7 @@ read_data       data.lmp
 
 variable        uma_art string ../../uma-engine/artifacts/uma-s-1p2-omat
 
-pair_style      uma/kk precision mixed
+pair_style      uma precision double
 pair_coeff      * * ${uma_art} Al
 newton          off
 
