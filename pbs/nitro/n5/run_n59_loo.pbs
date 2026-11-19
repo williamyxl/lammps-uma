@@ -1,0 +1,146 @@
+#!/bin/bash -l
+#PBS -N nitro-n59loo
+#PBS -q debug-scaling
+#PBS -A MatSciAI
+#PBS -l filesystems=flare
+#PBS -l select=1
+#PBS -l walltime=01:00:00
+#PBS -j oe
+#PBS -k doe
+#PBS -o /lus/flare/projects/MatSciAI/xiaoliyan/workdir/lammps-uma-nitro/pbs/out/
+#PBS -e /lus/flare/projects/MatSciAI/xiaoliyan/workdir/lammps-uma-nitro/pbs/out/
+# Step 28 (N5.9). One-node add-one-in and leave-one-out ABBA versus nitro-base.
+# F3 is not on the stack. Diagnostic artifacts are not kept. Submit from pbs/nitro/n5:
+#   qsub -q debug-scaling -v NITRO_TAG=nitro/n5/r10 run_n59_loo.pbs
+set -uo pipefail
+HERE_N59="${PBS_O_WORKDIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)}"
+HERE="$(cd "${HERE_N59}/.." && pwd)"
+REL="$(cd "${HERE}/../.." && pwd)"
+# shellcheck disable=SC1091
+source "${HERE}/lib.inc"
+# shellcheck disable=SC1091
+source "${HERE}/env.inc"
+# shellcheck disable=SC1091
+source "${HERE}/abba.inc"
+
+BIN_TAG="${N59_BIN_TAG:-nitro/n5/r10}"
+export UMA_NITRO_FUSED_LAYERS="${N59_LAYERS:-all}"
+W=12
+PPN=12
+NSTEPS=30
+CHUNK=65536
+SHA7=$(git -C "${REL}" rev-parse --short=7 "${BIN_TAG}")
+LMP_SRC="${REL}/build-nitro/${SHA7}/lmp"
+[[ -x "${LMP_SRC}" ]] || { echo "N59_FAIL missing ${LMP_SRC}"; exit 1; }
+dest="${REL}/pbs/bin/${SHA7}"
+mkdir -p "${dest}"
+cp -f "${LMP_SRC}" "${dest}/lmp"
+sha256sum "${dest}/lmp" | awk '{print $1}' > "${dest}/lmp.sha256"
+
+STOCK="${REL}/pbs/out/nitro_gate_9089314.aurora-pbs-0001.hostmgmt.cm.aurora.alcf.anl.gov/n14/artifact"
+[[ -f "${STOCK}/metadata.json" ]] || { echo "N59_FAIL missing stock artifact"; exit 1; }
+
+OUTROOT="${REL}/pbs/out/nitro_n59_loo_${PBS_JOBID:-manual}"
+mkdir -p "${OUTROOT}"
+nitro_install_cleanup_trap
+KEEP_ARTIFACT=0
+
+echo "N59_LOO_JOB host=$(hostname) job=${PBS_JOBID:-none} layers=${UMA_NITRO_FUSED_LAYERS} bin=${BIN_TAG}"
+module load cmake 2>/dev/null || true
+nitro_require_mpich
+hostname > "${OUTROOT}/hostnames.txt"
+
+declare -A LMP_FOR_TAG
+fail=0
+
+run_arm() {
+  local label="$1" fused="$2"
+  export UMA_NITRO_FUSED="${fused}"
+  local arm_root="${OUTROOT}/${label}"
+  local art="${arm_root}/artifact"
+  mkdir -p "${arm_root}"
+  rm -rf "${art}"
+  nitro_own_artifact "${art}"
+  local rundir="${arm_root}/cell"
+  mkdir -p "${rundir}"
+  nitro_make_cell "${rundir}" || { echo "N59_FAIL cell ${label}"; fail=1; return; }
+  NAT="$(awk '/atoms/{print $1; exit}' "${rundir}/${SYS_DATA}")"
+  export EDGE_AC_CHUNK="${CHUNK}"
+  ART="${art}"
+  RUNDIR="${rundir}"
+  local t0 t1
+  t0=$(date +%s)
+  nitro_export_artifact 12
+  t1=$(date +%s)
+  echo "N59_EXPORT_S label=${label} fused=${fused} seconds=$((t1 - t0)) art=${art}"
+  local spec="${arm_root}/abba.spec"
+  cat > "${spec}" <<EOF
+BASE nitro-base artifact=${STOCK}
+${label} ${BIN_TAG} artifact=${art}
+EOF
+  nitro_abba_expand "${spec}"
+  local i name slot tag
+  for ((i = 0; i < NITRO_SLOT_N; i++)); do
+    tag="${NITRO_SLOT_TAG[i]}"
+    name=$(printf '%02d_%s' "${i}" "${NITRO_SLOT_LABEL[i]}")
+    slot="${arm_root}/slots/${name}"
+    mkdir -p "${slot}"
+    printf '%s\n' "${NITRO_SLOT_LABEL[i]}" > "${slot}/label"
+    if [[ -z "${LMP_FOR_TAG[${tag}]:-}" ]]; then
+      nitro_ensure_lmp "${tag}"
+      LMP_FOR_TAG[${tag}]="${LMP}"
+    fi
+    LMP="${LMP_FOR_TAG[${tag}]}"
+    NITRO_SLOT_ENV=
+    RUNDIR="${slot}"
+    ART="${NITRO_SLOT_ART[i]}"
+    if [[ ! -f "${slot}/${SYS_DATA}" ]]; then
+      nitro_make_cell "${slot}" || { fail=1; continue; }
+    fi
+    NAT="$(awk '/atoms/{print $1; exit}' "${slot}/${SYS_DATA}")"
+    nitro_runtime_env
+    local s0 s1
+    s0=$(date +%s)
+    nitro_write_in nvt "fix             1 all nvt temp 300.0 300.0 0.1" "${NSTEPS}" 0
+    if nitro_run_ens nvt; then
+      python "${HERE}/compare.py" perf "${slot}/lmp.nvt.log" 5 > "${slot}/perf.json" || fail=1
+    else
+      fail=1
+      echo '{"n_rows": 0}' > "${slot}/perf.json"
+    fi
+    s1=$(date +%s)
+    echo "N59_LOO_SLOT label=${label} ${name} seconds=$((s1 - s0))"
+  done
+  python3 - <<PY || fail=1
+import json, statistics
+from pathlib import Path
+root = Path("${arm_root}") / "slots"
+base, arm = [], []
+for slot in sorted(p for p in root.iterdir() if p.is_dir()):
+    perf = json.loads((slot / "perf.json").read_text())
+    med = perf.get("ms_total", {}).get("median")
+    lab = (slot / "label").read_text().strip()
+    print(f"N59_LOO_MED label=${label} {slot.name} {med}", flush=True)
+    if med is None:
+        raise SystemExit("missing ms_total")
+    (base if lab == "BASE" else arm).append(med)
+b = statistics.median(base)
+a = statistics.median(arm)
+delta = b - a
+print(f"N59_LOO_ARM label=${label} fused=${fused} base_ms={b:.4f} arm_ms={a:.4f} gain_ms={delta:.4f}", flush=True)
+PY
+  rm -rf "${art}"
+}
+
+# Add-one-in, then leave-one-out (drop that block from f1,f2,f4,f5).
+run_arm AOI_F1 f1
+run_arm AOI_F2 f2
+run_arm AOI_F4 f4
+run_arm AOI_F5 f5
+run_arm LOO_F1 f2,f4,f5
+run_arm LOO_F2 f1,f4,f5
+run_arm LOO_F4 f1,f2,f5
+run_arm LOO_F5 f1,f2,f4
+
+echo "N59_LOO_DONE fail=${fail} ${OUTROOT}"
+exit "${fail}"
