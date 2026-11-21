@@ -1065,6 +1065,11 @@ def main() -> int:
     fused_ops, fused_layers = _nitro_fused_request()
     print(f"EXPORT_WORLD={world} EXPORT_RANK={rank} gp={gp} -> {out}", flush=True)
     print(f"N53_EXPORT fused={','.join(fused_ops)} layers={fused_layers}", flush=True)
+    nitro_merge_mole = os.environ.get("UMA_NITRO_MERGE_MOLE", "0").strip() in (
+        "1", "true", "yes")
+    if nitro_merge_mole and not os.environ.get("EXPORT_ATOMS", "").strip():
+        raise SystemExit("UMA_NITRO_MERGE_MOLE=1 needs EXPORT_ATOMS (the real composition)")
+    print(f"N4_EXPORT merge_mole={int(nitro_merge_mole)}", flush=True)
 
     # Wigner-chunk fix (correct FP64 backward at large edge counts).
     os.environ.setdefault("FXPU_WIGNER_PREP_CHUNK", "65536")
@@ -1135,7 +1140,9 @@ def main() -> int:
         s.external_graph_gen = True
         s.activation_checkpointing = False   # replaced by per-block uma_ckpt op
         s.execution_mode = "general"
-        s.merge_mole = False
+        # Step 30 (N4-a): UMA_NITRO_MERGE_MOLE=1 folds the expert coefficients into
+        # plain Linear weights for the exported composition (fairchem merge_MOLE_model).
+        s.merge_mole = nitro_merge_mole
         return s
 
     install_ckpt_ops()
@@ -1629,6 +1636,15 @@ def main() -> int:
                 "uma_ckpt.chunk loop; edges sharded by node partition "
                 "(tensor_split(arange(N), W)[R] centers); C++ handles the force "
                 "all_reduce. Artifacts in OUT/w{W}/r{R}/.")
+        if nitro_merge_mole:
+            from collections import Counter
+            comp = Counter(int(z) for z in atoms.get_atomic_numbers())
+            meta_d["nitro_merge_mole"] = {
+                "composition": {str(k): int(v) for k, v in sorted(comp.items())},
+                "charge": int(atoms.info.get("charge", 0)),
+                "spin": int(atoms.info.get("spin", 0)),
+            }
+            meta_d["export_notes"].append("N4-a MOLE coefficients folded at export")
         if fused_ops:
             meta_d["nitro_fused"] = ",".join(fused_ops)
             meta_d["nitro_fused_layers"] = fused_layers

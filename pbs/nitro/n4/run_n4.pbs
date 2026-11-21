@@ -1,0 +1,168 @@
+#!/bin/bash -l
+#PBS -N nitro-n4
+#PBS -q debug-scaling
+#PBS -A MatSciAI
+#PBS -l filesystems=flare
+#PBS -l select=1
+#PBS -l walltime=01:00:00
+#PBS -j oe
+#PBS -k doe
+#PBS -o /lus/flare/projects/MatSciAI/xiaoliyan/workdir/lammps-uma-nitro/pbs/out/
+#PBS -e /lus/flare/projects/MatSciAI/xiaoliyan/workdir/lammps-uma-nitro/pbs/out/
+# Step 30 (N4). N4-a: MOLE expert coefficients folded into plain Linear weights at export
+# (UMA_NITRO_MERGE_MOLE=1, fairchem merge_MOLE_model for the exported composition).
+# Export, NVT+NPT 10-step parity against the P.1 references, then a 30-step ABBA against
+# nitro-base. Stock binary, no fused ops, cap 65536.
+# Submit from pbs/nitro/n4:  qsub -q debug-scaling run_n4.pbs
+set -uo pipefail
+HERE_N4="${PBS_O_WORKDIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)}"
+HERE="$(cd "${HERE_N4}/.." && pwd)"
+REL="$(cd "${HERE}/../.." && pwd)"
+# shellcheck disable=SC1091
+source "${HERE}/lib.inc"
+# shellcheck disable=SC1091
+source "${HERE}/env.inc"
+# shellcheck disable=SC1091
+source "${HERE}/abba.inc"
+
+export UMA_NITRO_FUSED=
+export UMA_NITRO_FUSED_LAYERS=
+export UMA_NITRO_MERGE_MOLE=1
+MAXE="${N4_MAXE:-58562}"          # max per-rank shard edges at export (job 9105628)
+ARMS="${N4_ARMS:-N4A:100}"
+W=12
+PPN=12
+NSTEPS=30
+GSTEPS=10
+TOL=1e-8
+STOCK="${REL}/pbs/out/nitro_gate_9089314.aurora-pbs-0001.hostmgmt.cm.aurora.alcf.anl.gov/n14/artifact"
+REFDIR="${REL}/pbs/out/nitro_n53_9094424.aurora-pbs-0001.hostmgmt.cm.aurora.alcf.anl.gov/n14"
+[[ -f "${STOCK}/metadata.json" ]] || { echo "N4_FAIL missing stock artifact"; exit 1; }
+[[ -f "${REFDIR}/forces.nvt.dump" ]] || { echo "N4_FAIL missing force reference"; exit 1; }
+
+OUTROOT="${REL}/pbs/out/nitro_n4_${PBS_JOBID:-manual}"
+mkdir -p "${OUTROOT}"
+nitro_install_cleanup_trap
+KEEP_ARTIFACT=0
+
+echo "N4_JOB host=$(hostname) job=${PBS_JOBID:-none} maxE=${MAXE} arms=${ARMS}"
+module load cmake 2>/dev/null || true
+nitro_require_mpich
+hostname > "${OUTROOT}/hostnames.txt"
+
+declare -A LMP_FOR_TAG
+fail=0
+
+run_arm() {
+  local label="$1" pct="$2"
+  local cap=65536
+  local arm_root="${OUTROOT}/${label}"
+  local art="${arm_root}/artifact"
+  mkdir -p "${arm_root}"
+  rm -rf "${art}"
+  nitro_own_artifact "${art}"
+  local cell="${arm_root}/cell"
+  mkdir -p "${cell}"
+  RUNDIR="${cell}"
+  nitro_make_cell "${cell}" || { echo "N4_FAIL cell ${label}"; fail=1; return; }
+  NAT="$(awk '/atoms/{print $1; exit}' "${cell}/${SYS_DATA}")"
+  export EDGE_AC_CHUNK=65536
+  ART="${art}"
+  local t0 t1
+  t0=$(date +%s)
+  nitro_export_artifact 12
+  t1=$(date +%s)
+  echo "N4_EXPORT_S label=${label} pct=${pct} cap=${cap} seconds=$((t1 - t0))"
+  grep -h 'P2.1 edge-cap' "${art}"/exp_r0.log | head -1
+  python3 - <<PY || fail=1
+import json
+m = json.load(open("${art}/metadata.json"))
+print("N4_META label=${label} edge_pad_cap=%s edge_ac_chunk=%s" % (m.get("edge_pad_cap"), m.get("edge_ac_chunk")))
+assert m.get("nitro_merge_mole"), "metadata lacks nitro_merge_mole"
+print("N4_COMP", m["nitro_merge_mole"])
+PY
+
+  # Parity: NVT and NPT, 10 steps, force dump at 0 and 10.
+  if [[ -z "${LMP_FOR_TAG[nitro-base]:-}" ]]; then
+    nitro_ensure_lmp nitro-base
+    LMP_FOR_TAG[nitro-base]="${LMP}"
+  fi
+  LMP="${LMP_FOR_TAG[nitro-base]}"
+  NITRO_SLOT_ENV=
+  RUNDIR="${arm_root}/gate"
+  mkdir -p "${RUNDIR}"
+  nitro_make_cell "${RUNDIR}" || { fail=1; return; }
+  nitro_runtime_env
+  nitro_write_in nvt "fix             1 all nvt temp 300.0 300.0 0.1" "${GSTEPS}" "${GSTEPS}"
+  nitro_write_in npt "fix             1 all npt temp 300.0 300.0 0.1 iso 1.01325 1.01325 1.0" "${GSTEPS}" "${GSTEPS}"
+  local nvt_rc=0 npt_rc=0 pe_ok=0
+  nitro_run_ens nvt && nvt_rc=0 || nvt_rc=$?
+  nitro_run_ens npt && npt_rc=0 || npt_rc=$?
+  if [[ "${nvt_rc}" -eq 0 && "${npt_rc}" -eq 0 ]]; then
+    python "${HERE}/compare.py" bar "${RUNDIR}/log.nvt" 0  "${SYS_REF_STEP0_PE}" "${TOL}" || pe_ok=1
+    python "${HERE}/compare.py" bar "${RUNDIR}/log.npt" 0  "${SYS_REF_STEP0_PE}" "${TOL}" || pe_ok=1
+    python "${HERE}/compare.py" bar "${RUNDIR}/log.nvt" 10 "${SYS_REF_NVT_PE10}" "${TOL}" || pe_ok=1
+    python "${HERE}/compare.py" bar "${RUNDIR}/log.npt" 10 "${SYS_REF_NPT_PE10}" "${TOL}" || pe_ok=1
+    python "${HERE}/diff_forces.py" --tol-max 1e-9 "${REFDIR}/forces.nvt.dump" "${RUNDIR}/forces.nvt.dump" || pe_ok=1
+    python "${HERE}/diff_forces.py" --tol-max 1e-9 "${REFDIR}/forces.npt.dump" "${RUNDIR}/forces.npt.dump" || pe_ok=1
+  else
+    pe_ok=1
+  fi
+  echo "N4_GATE label=${label} cap=${cap} nvt_rc=${nvt_rc} npt_rc=${npt_rc} pe_ok=${pe_ok}"
+  [[ "${pe_ok}" -eq 0 ]] || fail=1
+
+  # ABBA, 30-step NVT.
+  local spec="${arm_root}/abba.spec"
+  cat > "${spec}" <<EOF
+BASE nitro-base artifact=${STOCK}
+${label} nitro-base artifact=${art}
+EOF
+  nitro_abba_expand "${spec}"
+  local i name slot tag
+  for ((i = 0; i < NITRO_SLOT_N; i++)); do
+    tag="${NITRO_SLOT_TAG[i]}"
+    name=$(printf '%02d_%s' "${i}" "${NITRO_SLOT_LABEL[i]}")
+    slot="${arm_root}/slots/${name}"
+    mkdir -p "${slot}"
+    printf '%s\n' "${NITRO_SLOT_LABEL[i]}" > "${slot}/label"
+    LMP="${LMP_FOR_TAG[${tag}]}"
+    NITRO_SLOT_ENV=
+    RUNDIR="${slot}"
+    ART="${NITRO_SLOT_ART[i]}"
+    nitro_make_cell "${slot}" || { fail=1; continue; }
+    NAT="$(awk '/atoms/{print $1; exit}' "${slot}/${SYS_DATA}")"
+    nitro_runtime_env
+    nitro_write_in nvt "fix             1 all nvt temp 300.0 300.0 0.1" "${NSTEPS}" 0
+    if nitro_run_ens nvt; then
+      python "${HERE}/compare.py" perf "${slot}/lmp.nvt.log" 5 > "${slot}/perf.json" || fail=1
+    else
+      fail=1
+      echo '{"n_rows": 0}' > "${slot}/perf.json"
+    fi
+    echo "N4_SLOT label=${label} ${name}"
+  done
+  python3 - <<PY || fail=1
+import json, statistics
+from pathlib import Path
+root = Path("${arm_root}") / "slots"
+base, arm = [], []
+for slot in sorted(p for p in root.iterdir() if p.is_dir()):
+    perf = json.loads((slot / "perf.json").read_text())
+    med = perf.get("ms_total", {}).get("median")
+    lab = (slot / "label").read_text().strip()
+    print(f"N4_MED label=${label} {slot.name} {med}", flush=True)
+    if med is None:
+        raise SystemExit("missing ms_total")
+    (base if lab == "BASE" else arm).append(med)
+b = statistics.median(base); a = statistics.median(arm)
+print(f"N4_ARM label=${label} pct=${pct} cap=${cap} base_ms={b:.4f} arm_ms={a:.4f} gain_ms={b - a:.4f}", flush=True)
+PY
+  rm -rf "${art}"
+}
+
+for spec in ${ARMS}; do
+  run_arm "${spec%%:*}" "${spec##*:}"
+done
+
+echo "N4_DONE fail=${fail} ${OUTROOT}"
+exit "${fail}"
