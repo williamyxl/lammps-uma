@@ -1,4 +1,4 @@
-# Nitro-inspired activities — LibTorch UMA LAMMPS (authoritative plan, revision 26)
+# Nitro-inspired activities — LibTorch UMA LAMMPS (authoritative plan, revision 27)
 
 Scope: **only activities whose idea comes from UMA Nitro**
 (`fairchem/.../uma_nitro/_inference.py`). Nothing else is planned here.
@@ -6,7 +6,7 @@ This file is **self-contained**: the shared test protocol (correctness bars, tim
 threshold, results template) is in section P below. The earlier full plan
 (`uma_lammps_perf_test_plan.md` in the workdir root) is reference only.
 
-Status (revision 26, 2026-11-19): **steps 1–28 are closed** (through N5.9). **Step 29 (N3) is next.** The one numbered order is the master table in R.6; all other labels are names, not order. The dedicated N5 step plan is §5. **There is no speedup target**: the objective is to try every option and report the best correct configuration (see H.0, "Objective and decision policy"). `nitro-base` is `efae85ff72` (job 9077571). The BASE step is 825 ms. The ledger is in H6. The NaCl N5 stack is F2+F4+F5+F1 on `nitro/n5-stack` (tag `nitro/n5/r10`): combined ABBA median 123.40 ms, BASE/stack 1.175. Those versus-base gains are not added. F3 is correct and not on the stack. ZIF-8 stack timing is step 31.
+Status (revision 27, 2026-11-20): **steps 1–29 are closed** (through N3). **Step 30 (N4) is next.** The one numbered order is the master table in R.6; all other labels are names, not order. The dedicated N5 step plan is §5. **There is no speedup target**: the objective is to try every option and report the best correct configuration (see H.0, "Objective and decision policy"). `nitro-base` is `efae85ff72` (job 9077571). The BASE step is 825 ms. The ledger is in H6. The NaCl N5 stack is F2+F4+F5+F1 on `nitro/n5-stack` (tag `nitro/n5/r10`): combined ABBA median 123.40 ms, BASE/stack 1.175. Those versus-base gains are not added. F3 is correct and not on the stack. ZIF-8 stack timing is step 31.
 
 Fixed conditions: FP64 only; stock UMA model unchanged; gate systems = NaCl 14³ (21,952 atoms) and ZIF-8 3×3×3 (7,452 atoms; Z1), W=12,
 NVT + NPT 10 steps, identical protocol for both; one branch per activity, immutable tag before each submit.
@@ -72,9 +72,9 @@ The rest of the protocol (flag-gated arms with BASE as default, per-arm build di
 - Syntax-check subagent (`grok-4.7-high`, type `shell`) after every code edit and before every `qsub`.
 - Disk: each W=12 N=14 artifact is about 27 GB. **Artifacts exported by a job are deleted at job exit unless `KEEP_ARTIFACT=1`** (H2.6). On 2026-11-12, `lfs quota` reports user xiaoliyan using 7.9T on `/lus/flare/projects/MatSciAI`. The quota fields came back unlimited, so the older 27.57T-of-40T project figure was not remeasured.
 - Queues for H3 onward: submit on `debug-scaling`. If the queue refuses the job, poll every 30 minutes and submit there again. Do not use any other queue. While a job is in the queue or running, poll its status every 5 minutes.
-- Steps 1–28 are closed. Step 29 (N3) is next.
+- Steps 1–29 are closed. Step 30 (N4) is next.
 
-### R.6 Master sequence (revision 26) — the only numbered order in this plan
+### R.6 Master sequence (revision 27) — the only numbered order in this plan
 
 **Read this table first.** The **Step** column is the one and only order of work. Every other label (H1, Z1, S0, N1, N5.4, F2, E0) is just the *name* of what a step does. A name never says when something happens. Steps run strictly in number order, and a step opens only when every lower step is closed (or its wait is explicitly waived by the user, which is recorded in the status cell).
 
@@ -108,7 +108,7 @@ The rest of the protocol (flag-gated arms with BASE as default, per-arm build di
 | 26 | **N5.7** (F1) | Fused LayerNorm + SiLU | yes | closed, adopted. Work-group 32. Micro gain median 4.58 ms on three nodes. In the model, layer 0 gains 5.31 ms and all four layers gain 20.21 ms, both wins. Gates \|ΔPE\| ≤ 7.3e-11 eV. On `nitro/n5-stack`. |
 | 27 | **N5.8** (F3) | Fused radial MLP chain | yes | closed, not adopted. Micro win (wg32 median 34.61 ms vs four stock RadialMLPs). In-model N=1 per layer (x_edge is layer-specific). Gates pass. All-layer ABBA median −4.40 ms, loss. Layer-0 signs disagree, not a win. |
 | 28 | **N5.9** | Stack gate for the N5 blocks | yes | closed, win. Combined F1+F2+F4+F5 (`UMA_NITRO_FUSED=f1,f2,f4,f5`, not F3), tag `nitro/n5/r10`. Gate 9105628, node x4008c5s5b0n0, \|ΔPE\| ≤ 8.7e-11 eV, max \|ΔF\| 8.1e-14 eV/Å, graph f1=8 f2=4 f4=4 f5=4 f3=0. NPT pair virial 9105747, node x4611c7s5b0n0, max \|ΔW\| 3.18e-12 eV. All-layer ABBA gains 122.58, 123.40, 123.71 ms (jobs 9105661, 9105696, 9105710) on x4308c5s5b0n0, x4117c4s3b0n0, x4719c4s1b0n0; median 123.40 ms, bar 3.03 ms, win. BASE/stack 1.175 (702 ms / 825 ms). One-node add-one-in vs BASE (9105762, x4500c1s2b0n0): F1 19.78, F2 31.14, F4 72.08, F5 4.25 ms; leave-one-out vs BASE: drop F1 103.90, drop F2 97.08, drop F4 54.20, drop F5 118.93 ms. On `nitro/n5-stack`. |
-| 29 | **N3** | Measured edge capacity (opt-in) | yes | not started |
+| 29 | **N3** | Measured edge capacity (opt-in) | yes | closed. Tag `nitro/n3/r1`, script `pbs/nitro/n3/run_n3.pbs`, stock binary, no fused ops, NaCl only. Cap = max per-rank shard edges 58,562 (job 9105628) × margin, rounded up to a multiple of 64, set as `EDGE_AC_CHUNK` (one chunk). Every arm passes NVT+NPT parity (|ΔPE| ≤ 2.9e-11 eV, max|ΔF| ≤ 8e-14 eV/Å) and runs 30 steps without an overflow error. N3-a ×1.05 (cap 61,504): gains 62.62, 62.71, 61.91 ms (jobs 9110935, 9111105, 9111230 on x4312c1s5b0n0, x4609c2s6b0n0, x4300c1s6b0n0); median 62.62 ms, bar 1.86 ms, **win**. N3-b ×1.10 (cap 64,448): 13.94, 14.68, 14.59 ms; median 14.59 ms, bar 2.50 ms, **win**. N3-c ×1.30 (cap 76,160, above 65,536, two chunks): −168.12, −166.35, −165.13 ms; median −166.35 ms, **loss**. Gain is not proportional to the padding removed (1.05 and 1.10 differ by 48 ms), so cap size matters beyond edge count. Opt-in only (N3-1: overflow is a hard error). Not a code change, so `nitro/n5-stack` is unmoved; step 31 combines it with the stack. |
 | 30 | **N4** | MOLE merge at export | yes | not started |
 | 31 | **final stack** | All wins together, leave-one-out and add-one-in, vs BASE, both systems | yes | not started |
 | 32 | **F7** | Side-queue concurrency (deferred; opens only if the user asks) | n/a | deferred |
