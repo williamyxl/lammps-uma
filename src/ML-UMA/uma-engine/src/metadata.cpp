@@ -196,6 +196,25 @@ ArtifactMetadata load_artifact_metadata(const std::string& metadata_path) {
   }
   std::cerr << "N53_FUSED requested=" << meta.nitro_fused << "\n" << std::flush;
 
+  // Step 30 (N4-a). A folded artifact is valid for one composition only.
+  if (j.contains("nitro_merge_mole") && j["nitro_merge_mole"].is_object()) {
+    const auto& m = j["nitro_merge_mole"];
+    meta.nitro_merge_mole = true;
+    if (!m.contains("composition") || !m["composition"].is_object() ||
+        m["composition"].empty()) {
+      throw std::runtime_error("N4_REFUSE metadata.json (" + metadata_path +
+                               "): nitro_merge_mole has no composition");
+    }
+    for (auto it = m["composition"].begin(); it != m["composition"].end(); ++it) {
+      meta.merge_composition[std::stoi(it.key())] = it.value().get<long long>();
+    }
+    meta.merge_charge = m.value("charge", 0);
+    meta.merge_spin = m.value("spin", 0);
+    std::cerr << "N4_MERGE_MOLE composition_elements=" << meta.merge_composition.size()
+              << " charge=" << meta.merge_charge << " spin=" << meta.merge_spin << "\n"
+              << std::flush;
+  }
+
   return meta;
 }
 

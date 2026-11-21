@@ -4,6 +4,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <iostream>
+#include <map>
 #include <stdexcept>
 #include <vector>
 
@@ -348,6 +349,31 @@ Prediction MpiPeerPredictor::predict_host_body(int n, const double* pos_xyz,
     // Skip the per-element compare in the hot path — N is fixed and LAMMPS does
     // not change species mid-run; trust the n match.
   } else {
+    if (metadata_.nitro_merge_mole) {
+      // Step 30 (N4-a): the folded artifact is valid for its exported composition,
+      // charge and spin only. The runtime always runs charge 0 and spin 0.
+      std::map<int, long long> cnt;
+      for (int i = 0; i < n; ++i) cnt[atomic_numbers[i]] += 1;
+      bool same = (metadata_.merge_charge == 0 && metadata_.merge_spin == 0) &&
+                  cnt.size() == metadata_.merge_composition.size();
+      if (same) {
+        long long tot_now = n, tot_exp = 0;
+        for (const auto& kv : metadata_.merge_composition) tot_exp += kv.second;
+        for (const auto& kv : metadata_.merge_composition) {
+          auto it = cnt.find(kv.first);
+          // reduced composition equal: count_now * tot_exp == count_exp * tot_now
+          if (it == cnt.end() || it->second * tot_exp != kv.second * tot_now) {
+            same = false;
+            break;
+          }
+        }
+      }
+      if (!same) {
+        throw std::runtime_error(
+            "N4_REFUSE: artifact has MOLE coefficients folded for a different "
+            "composition, charge or spin than this run");
+      }
+    }
     auto z_host = torch::empty({n}, torch::TensorOptions().dtype(torch::kLong));
     auto z_acc = z_host.accessor<int64_t, 1>();
     for (int i = 0; i < n; ++i) z_acc[i] = atomic_numbers[i];

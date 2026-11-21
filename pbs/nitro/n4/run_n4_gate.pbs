@@ -1,0 +1,21 @@
+#!/bin/bash -l
+#PBS -N nitro-n4g
+#PBS -q debug-scaling
+#PBS -A MatSciAI
+#PBS -l filesystems=flare
+#PBS -l select=1
+#PBS -l walltime=01:00:00
+#PBS -j oe
+#PBS -k doe
+#PBS -o /lus/flare/projects/MatSciAI/xiaoliyan/workdir/lammps-uma-nitro/pbs/out/
+#PBS -e /lus/flare/projects/MatSciAI/xiaoliyan/workdir/lammps-uma-nitro/pbs/out/
+# Step 30 (N4). Standard W=12 NaCl gate with the MOLE coefficients folded at export,
+# built from the tagged tree (composition refusal in the engine). Keeps the artifact.
+# Submit from pbs/nitro/n4:  qsub -q debug-scaling -v NITRO_TAG=nitro/n4/r3 run_n4_gate.pbs
+set -uo pipefail
+export UMA_NITRO_MERGE_MOLE=1
+export KEEP_ARTIFACT=1
+HERE_N4="${PBS_O_WORKDIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)}"
+export NITRO_HERE="$(cd "${HERE_N4}/.." && pwd)"
+# shellcheck disable=SC1091
+source "${NITRO_HERE}/run_gate.pbs"

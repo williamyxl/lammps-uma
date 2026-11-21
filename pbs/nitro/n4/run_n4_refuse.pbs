@@ -1,0 +1,82 @@
+#!/bin/bash -l
+#PBS -N nitro-n4r
+#PBS -q debug-scaling
+#PBS -A MatSciAI
+#PBS -l filesystems=flare
+#PBS -l select=1
+#PBS -l walltime=01:00:00
+#PBS -j oe
+#PBS -k doe
+#PBS -o /lus/flare/projects/MatSciAI/xiaoliyan/workdir/lammps-uma-nitro/pbs/out/
+#PBS -e /lus/flare/projects/MatSciAI/xiaoliyan/workdir/lammps-uma-nitro/pbs/out/
+# Step 30 (N4). Negative test: the folded artifact must refuse a wrong composition.
+# A symlink copy of the gate artifact with the composition edited (one extra Na) must
+# fail with N4_REFUSE; the unedited artifact must still run.
+# Submit from pbs/nitro/n4:
+#   qsub -q debug-scaling -v NITRO_TAG=nitro/n4/r3,N4_ART=<gate artifact> run_n4_refuse.pbs
+set -uo pipefail
+HERE_N4="${PBS_O_WORKDIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)}"
+HERE="$(cd "${HERE_N4}/.." && pwd)"
+REL="$(cd "${HERE}/../.." && pwd)"
+# shellcheck disable=SC1091
+source "${HERE}/lib.inc"
+# shellcheck disable=SC1091
+source "${HERE}/env.inc"
+
+W=12
+PPN=12
+SRC="${N4_ART:?need N4_ART}"
+[[ -f "${SRC}/metadata.json" ]] || { echo "N4R_FAIL missing artifact"; exit 1; }
+OUTROOT="${REL}/pbs/out/nitro_n4_refuse_${PBS_JOBID:-manual}"
+mkdir -p "${OUTROOT}"
+nitro_install_cleanup_trap
+echo "N4R_JOB host=$(hostname) job=${PBS_JOBID:-none}"
+module load cmake 2>/dev/null || true
+nitro_require_mpich
+
+BAD="${OUTROOT}/bad_artifact"
+python3 - <<PY
+import json, os
+from pathlib import Path
+src = Path("${SRC}"); dst = Path("${BAD}")
+def link_tree(s, d):
+    d.mkdir(parents=True, exist_ok=True)
+    for p in s.iterdir():
+        t = d / p.name
+        if p.is_dir():
+            link_tree(p, t)
+        elif p.name == "metadata.json":
+            m = json.loads(p.read_text())
+            comp = m["nitro_merge_mole"]["composition"]
+            comp["11"] = int(comp["11"]) + 1
+            t.write_text(json.dumps(m, indent=2))
+        else:
+            os.symlink(p, t)
+link_tree(src, dst)
+print("bad artifact tree written")
+PY
+
+nitro_ensure_lmp "${NITRO_TAG}"
+fail=0
+run_one() {
+  local label="$1" art="$2"
+  local slot="${OUTROOT}/${label}"
+  mkdir -p "${slot}"
+  RUNDIR="${slot}"
+  NITRO_SLOT_ENV=
+  ART="${art}"
+  nitro_make_cell "${slot}" || { fail=1; return 1; }
+  NAT="$(awk '/atoms/{print $1; exit}' "${slot}/${SYS_DATA}")"
+  nitro_runtime_env
+  nitro_write_in nvt "fix             1 all nvt temp 300.0 300.0 0.1" 2 0
+  nitro_run_ens nvt
+}
+run_one good "${SRC}" && echo "N4R_GOOD ran" || { echo "N4R_GOOD_FAIL"; fail=1; }
+run_one bad "${BAD}" && { echo "N4R_BAD_UNEXPECTED_RUN"; fail=1; } || echo "N4R_BAD exited nonzero"
+if grep -q 'N4_REFUSE' "${OUTROOT}/bad/lmp.nvt.log" 2>/dev/null; then
+  echo "N4R_REFUSE_SEEN"
+else
+  echo "N4R_REFUSE_MISSING"; fail=1
+fi
+echo "N4R_DONE fail=${fail} ${OUTROOT}"
+exit "${fail}"
