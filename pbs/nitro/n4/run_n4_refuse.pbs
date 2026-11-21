@@ -56,7 +56,10 @@ link_tree(src, dst)
 print("bad artifact tree written")
 PY
 
-nitro_ensure_lmp "${NITRO_TAG}"
+BIN_TAG="${N4_BIN_TAG:-nitro/n4/r3}"
+LMP="${REL}/build-nitro/$(git -C "${REL}" rev-parse --short=7 "${BIN_TAG}")/lmp"
+[[ -x "${LMP}" ]] || { echo "N4R_FAIL missing ${LMP}"; exit 1; }
+echo "N4R_LMP ${LMP}"
 fail=0
 run_one() {
   local label="$1" art="$2"
