@@ -41,7 +41,7 @@ source "${HERE}/env.inc"
 W=12
 PPN=12
 NSTEPS=10
-CHUNK=65536
+CHUNK="${S31_CHUNK:-65536}"
 # Reference PEs come from systems.inc (NaCl: recorded Wave 0 / Wave E values).
 REF_STEP0_PE="${SYS_REF_STEP0_PE}"
 REF_NVT_PE10="${SYS_REF_NVT_PE10}"

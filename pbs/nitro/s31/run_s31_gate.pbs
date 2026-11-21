@@ -1,0 +1,29 @@
+#!/bin/bash -l
+#PBS -N nitro-s31gate
+#PBS -q debug-scaling
+#PBS -A MatSciAI
+#PBS -l filesystems=flare
+#PBS -l select=1
+#PBS -l walltime=01:00:00
+#PBS -j oe
+#PBS -k doe
+#PBS -o /lus/flare/projects/MatSciAI/xiaoliyan/workdir/lammps-uma-nitro/pbs/out/
+#PBS -e /lus/flare/projects/MatSciAI/xiaoliyan/workdir/lammps-uma-nitro/pbs/out/
+# Step 31 (final stack). Gate of the full stack: F1+F2+F4+F5 all layers, measured edge cap
+# (max shard edges x 1.05, multiple of 64), MOLE merge at export. Builds the tagged tree.
+# Submit from pbs/nitro/s31 (NITRO_SYSTEM=nacl or zif8):
+#   qsub -q debug-scaling -v NITRO_TAG=nitro/s31/r1,NITRO_SYSTEM=nacl run_s31_gate.pbs
+set -uo pipefail
+export UMA_NITRO_FUSED=f1,f2,f4,f5
+export UMA_NITRO_FUSED_LAYERS=all
+export UMA_NITRO_MERGE_MOLE=1
+case "${NITRO_SYSTEM:-nacl}" in
+  nacl) export S31_CHUNK=61504 ;;   # 58,562 x 1.05 -> multiple of 64 (job 9105628)
+  zif8) export S31_CHUNK=38400 ;;   # 36,571 x 1.05 -> multiple of 64 (job 9084279)
+  *) echo "S31_FAIL unknown system"; exit 1 ;;
+esac
+export KEEP_ARTIFACT="${KEEP_ARTIFACT:-0}"
+HERE_S31="${PBS_O_WORKDIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)}"
+export NITRO_HERE="$(cd "${HERE_S31}/.." && pwd)"
+# shellcheck disable=SC1091
+source "${NITRO_HERE}/run_gate.pbs"

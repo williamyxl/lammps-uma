@@ -1,0 +1,167 @@
+#!/bin/bash -l
+#PBS -N nitro-s31
+#PBS -q debug-scaling
+#PBS -A MatSciAI
+#PBS -l filesystems=flare
+#PBS -l select=1
+#PBS -l walltime=01:00:00
+#PBS -j oe
+#PBS -k doe
+#PBS -o /lus/flare/projects/MatSciAI/xiaoliyan/workdir/lammps-uma-nitro/pbs/out/
+#PBS -e /lus/flare/projects/MatSciAI/xiaoliyan/workdir/lammps-uma-nitro/pbs/out/
+# Step 31 (final stack). ABBA versus nitro-base for named arms (STACK, AOI_*, LOO_*), one system.
+# S31_ARMS is a space list; an arm is skipped if under 18 min of walltime remain. Submit from pbs/nitro/s31:
+#   qsub -q debug-scaling -v NITRO_TAG=nitro/s31/r1,NITRO_SYSTEM=nacl,S31_ARMS='STACK LOO_MERGE' run_s31_abba.pbs
+set -uo pipefail
+HERE_S31="${PBS_O_WORKDIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)}"
+HERE="$(cd "${HERE_S31}/.." && pwd)"
+REL="$(cd "${HERE}/../.." && pwd)"
+# shellcheck disable=SC1091
+source "${HERE}/lib.inc"
+# shellcheck disable=SC1091
+source "${HERE}/env.inc"
+# shellcheck disable=SC1091
+source "${HERE}/abba.inc"
+
+BIN_TAG="${S31_BIN_TAG:-${NITRO_TAG}}"
+export NITRO_SYSTEM="${NITRO_SYSTEM:-nacl}"
+W=12
+PPN=12
+NSTEPS=30
+SHA7=$(git -C "${REL}" rev-parse --short=7 "${BIN_TAG}")
+LMP_SRC="${REL}/build-nitro/${SHA7}/lmp"
+[[ -x "${LMP_SRC}" ]] || { echo "S31_FAIL missing ${LMP_SRC}"; exit 1; }
+dest="${REL}/pbs/bin/${SHA7}"
+mkdir -p "${dest}"
+cp -f "${LMP_SRC}" "${dest}/lmp"
+sha256sum "${dest}/lmp" | awk '{print $1}' > "${dest}/lmp.sha256"
+
+case "${NITRO_SYSTEM}" in
+  nacl) STOCK="${REL}/pbs/out/nitro_gate_9089314.aurora-pbs-0001.hostmgmt.cm.aurora.alcf.anl.gov/n14/artifact"; CAPS=61504 ;;
+  zif8) STOCK="${REL}/pbs/out/nitro_gate_9084279.aurora-pbs-0001.hostmgmt.cm.aurora.alcf.anl.gov/z3/artifact"; CAPS=38400 ;;
+  *) echo "S31_FAIL unknown system"; exit 1 ;;
+esac
+[[ -f "${STOCK}/metadata.json" ]] || { echo "S31_FAIL missing stock artifact"; exit 1; }
+
+OUTROOT="${REL}/pbs/out/nitro_s31_${PBS_JOBID:-manual}"
+mkdir -p "${OUTROOT}"
+nitro_install_cleanup_trap
+KEEP_ARTIFACT=0
+
+echo "S31_JOB host=$(hostname) job=${PBS_JOBID:-none} system=${NITRO_SYSTEM} bin=${BIN_TAG} arms=${S31_ARMS:-}"
+T_START=${SECONDS}
+module load cmake 2>/dev/null || true
+nitro_require_mpich
+hostname > "${OUTROOT}/hostnames.txt"
+
+declare -A LMP_FOR_TAG
+fail=0
+
+run_arm() {
+  local label="$1"
+  if (( SECONDS - T_START > 3600 - 1080 )); then
+    echo "S31_SKIPPED label=${label} (walltime)"; fail=1; return
+  fi
+  local fused cap merge
+  case "${label}" in
+    STACK)     fused=f1,f2,f4,f5; cap=${CAPS}; merge=1 ;;
+    AOI_F1)    fused=f1; cap=65536; merge=0 ;;
+    AOI_F2)    fused=f2; cap=65536; merge=0 ;;
+    AOI_F4)    fused=f4; cap=65536; merge=0 ;;
+    AOI_F5)    fused=f5; cap=65536; merge=0 ;;
+    AOI_CAP)   fused=;   cap=${CAPS}; merge=0 ;;
+    AOI_MERGE) fused=;   cap=65536; merge=1 ;;
+    LOO_F1)    fused=f2,f4,f5; cap=${CAPS}; merge=1 ;;
+    LOO_F2)    fused=f1,f4,f5; cap=${CAPS}; merge=1 ;;
+    LOO_F4)    fused=f1,f2,f5; cap=${CAPS}; merge=1 ;;
+    LOO_F5)    fused=f1,f2,f4; cap=${CAPS}; merge=1 ;;
+    LOO_CAP)   fused=f1,f2,f4,f5; cap=65536; merge=1 ;;
+    LOO_MERGE) fused=f1,f2,f4,f5; cap=${CAPS}; merge=0 ;;
+    *) echo "S31_FAIL unknown arm ${label}"; fail=1; return ;;
+  esac
+  export UMA_NITRO_FUSED="${fused}"
+  if [[ -n "${fused}" ]]; then export UMA_NITRO_FUSED_LAYERS=all; else export UMA_NITRO_FUSED_LAYERS=; fi
+  export UMA_NITRO_MERGE_MOLE="${merge}"
+  local CHUNK="${cap}"
+  local arm_root="${OUTROOT}/${label}"
+  local art="${arm_root}/artifact"
+  mkdir -p "${arm_root}"
+  rm -rf "${art}"
+  nitro_own_artifact "${art}"
+  local rundir="${arm_root}/cell"
+  mkdir -p "${rundir}"
+  nitro_make_cell "${rundir}" || { echo "S31_FAIL cell ${label}"; fail=1; return; }
+  NAT="$(awk '/atoms/{print $1; exit}' "${rundir}/${SYS_DATA}")"
+  export EDGE_AC_CHUNK="${CHUNK}"
+  ART="${art}"
+  RUNDIR="${rundir}"
+  local t0 t1
+  t0=$(date +%s)
+  nitro_export_artifact 12
+  t1=$(date +%s)
+  echo "S31_EXPORT_S label=${label} fused=${fused} seconds=$((t1 - t0)) art=${art}"
+  local spec="${arm_root}/abba.spec"
+  cat > "${spec}" <<EOF
+BASE nitro-base artifact=${STOCK}
+${label} ${BIN_TAG} artifact=${art}
+EOF
+  nitro_abba_expand "${spec}"
+  local i name slot tag
+  for ((i = 0; i < NITRO_SLOT_N; i++)); do
+    tag="${NITRO_SLOT_TAG[i]}"
+    name=$(printf '%02d_%s' "${i}" "${NITRO_SLOT_LABEL[i]}")
+    slot="${arm_root}/slots/${name}"
+    mkdir -p "${slot}"
+    printf '%s\n' "${NITRO_SLOT_LABEL[i]}" > "${slot}/label"
+    if [[ -z "${LMP_FOR_TAG[${tag}]:-}" ]]; then
+      nitro_ensure_lmp "${tag}"
+      LMP_FOR_TAG[${tag}]="${LMP}"
+    fi
+    LMP="${LMP_FOR_TAG[${tag}]}"
+    NITRO_SLOT_ENV=
+    RUNDIR="${slot}"
+    ART="${NITRO_SLOT_ART[i]}"
+    if [[ ! -f "${slot}/${SYS_DATA}" ]]; then
+      nitro_make_cell "${slot}" || { fail=1; continue; }
+    fi
+    NAT="$(awk '/atoms/{print $1; exit}' "${slot}/${SYS_DATA}")"
+    nitro_runtime_env
+    local s0 s1
+    s0=$(date +%s)
+    nitro_write_in nvt "fix             1 all nvt temp 300.0 300.0 0.1" "${NSTEPS}" 0
+    if nitro_run_ens nvt; then
+      python "${HERE}/compare.py" perf "${slot}/lmp.nvt.log" 5 > "${slot}/perf.json" || fail=1
+    else
+      fail=1
+      echo '{"n_rows": 0}' > "${slot}/perf.json"
+    fi
+    s1=$(date +%s)
+    echo "S31_SLOT label=${label} ${name} seconds=$((s1 - s0))"
+  done
+  python3 - <<PY || fail=1
+import json, statistics
+from pathlib import Path
+root = Path("${arm_root}") / "slots"
+base, arm = [], []
+for slot in sorted(p for p in root.iterdir() if p.is_dir()):
+    perf = json.loads((slot / "perf.json").read_text())
+    med = perf.get("ms_total", {}).get("median")
+    lab = (slot / "label").read_text().strip()
+    print(f"S31_MED label=${label} {slot.name} {med}", flush=True)
+    if med is None:
+        raise SystemExit("missing ms_total")
+    (base if lab == "BASE" else arm).append(med)
+b = statistics.median(base)
+a = statistics.median(arm)
+delta = b - a
+print(f"S31_ARM label=${label} fused=${fused} base_ms={b:.4f} arm_ms={a:.4f} gain_ms={delta:.4f}", flush=True)
+PY
+  rm -rf "${art}"
+}
+
+for a in ${S31_ARMS:?set S31_ARMS}; do
+  run_arm "${a}"
+done
+
+echo "S31_DONE fail=${fail} ${OUTROOT}"
+exit "${fail}"
