@@ -1,4 +1,4 @@
-# Nitro-inspired activities — LibTorch UMA LAMMPS (authoritative plan, revision 28)
+# Nitro-inspired activities — LibTorch UMA LAMMPS (authoritative plan, revision 29)
 
 Scope: **only activities whose idea comes from UMA Nitro**
 (`fairchem/.../uma_nitro/_inference.py`). Nothing else is planned here.
@@ -6,7 +6,7 @@ This file is **self-contained**: the shared test protocol (correctness bars, tim
 threshold, results template) is in section P below. The earlier full plan
 (`uma_lammps_perf_test_plan.md` in the workdir root) is reference only.
 
-Status (revision 28, 2026-11-21): **steps 1–30 are closed** (through N4). **Step 31 (final stack) is next.** The one numbered order is the master table in R.6; all other labels are names, not order. The dedicated N5 step plan is §5. **There is no speedup target**: the objective is to try every option and report the best correct configuration (see H.0, "Objective and decision policy"). `nitro-base` is `efae85ff72` (job 9077571). The BASE step is 825 ms. The ledger is in H6. The NaCl N5 stack is F2+F4+F5+F1 on `nitro/n5-stack` (tag `nitro/n5/r10`): combined ABBA median 123.40 ms, BASE/stack 1.175. Those versus-base gains are not added. F3 is correct and not on the stack. ZIF-8 stack timing is step 31.
+Status (revision 29, 2026-11-22): **steps 1–31 are closed** (final stack measured). **Step 32 (F7) is deferred and opens only if you ask.** The one numbered order is the master table in R.6; all other labels are names, not order. The dedicated N5 step plan is §5. **There is no speedup target**: the objective is to try every option and report the best correct configuration (see H.0, "Objective and decision policy"). `nitro-base` is `efae85ff72` (job 9077571). The BASE step is 825 ms. The ledger is in H6. The NaCl N5 stack is F2+F4+F5+F1 on `nitro/n5-stack` (tag `nitro/n5/r10`): combined ABBA median 123.40 ms, BASE/stack 1.175. Those versus-base gains are not added. F3 is correct and not on the stack. ZIF-8 stack timing is step 31.
 
 Fixed conditions: FP64 only; stock UMA model unchanged; gate systems = NaCl 14³ (21,952 atoms) and ZIF-8 3×3×3 (7,452 atoms; Z1), W=12,
 NVT + NPT 10 steps, identical protocol for both; one branch per activity, immutable tag before each submit.
@@ -72,9 +72,9 @@ The rest of the protocol (flag-gated arms with BASE as default, per-arm build di
 - Syntax-check subagent (`grok-4.7-high`, type `shell`) after every code edit and before every `qsub`.
 - Disk: each W=12 N=14 artifact is about 27 GB. **Artifacts exported by a job are deleted at job exit unless `KEEP_ARTIFACT=1`** (H2.6). On 2026-11-12, `lfs quota` reports user xiaoliyan using 7.9T on `/lus/flare/projects/MatSciAI`. The quota fields came back unlimited, so the older 27.57T-of-40T project figure was not remeasured.
 - Queues for H3 onward: submit on `debug-scaling`. If the queue refuses the job, poll every 30 minutes and submit there again. Do not use any other queue. While a job is in the queue or running, poll its status every 5 minutes.
-- Steps 1–30 are closed. Step 31 (final stack) is next.
+- Steps 1–31 are closed. Step 32 (F7) is deferred.
 
-### R.6 Master sequence (revision 28) — the only numbered order in this plan
+### R.6 Master sequence (revision 29) — the only numbered order in this plan
 
 **Read this table first.** The **Step** column is the one and only order of work. Every other label (H1, Z1, S0, N1, N5.4, F2, E0) is just the *name* of what a step does. A name never says when something happens. Steps run strictly in number order, and a step opens only when every lower step is closed (or its wait is explicitly waived by the user, which is recorded in the status cell).
 
@@ -110,7 +110,7 @@ The rest of the protocol (flag-gated arms with BASE as default, per-arm build di
 | 28 | **N5.9** | Stack gate for the N5 blocks | yes | closed, win. Combined F1+F2+F4+F5 (`UMA_NITRO_FUSED=f1,f2,f4,f5`, not F3), tag `nitro/n5/r10`. Gate 9105628, node x4008c5s5b0n0, \|ΔPE\| ≤ 8.7e-11 eV, max \|ΔF\| 8.1e-14 eV/Å, graph f1=8 f2=4 f4=4 f5=4 f3=0. NPT pair virial 9105747, node x4611c7s5b0n0, max \|ΔW\| 3.18e-12 eV. All-layer ABBA gains 122.58, 123.40, 123.71 ms (jobs 9105661, 9105696, 9105710) on x4308c5s5b0n0, x4117c4s3b0n0, x4719c4s1b0n0; median 123.40 ms, bar 3.03 ms, win. BASE/stack 1.175 (702 ms / 825 ms). One-node add-one-in vs BASE (9105762, x4500c1s2b0n0): F1 19.78, F2 31.14, F4 72.08, F5 4.25 ms; leave-one-out vs BASE: drop F1 103.90, drop F2 97.08, drop F4 54.20, drop F5 118.93 ms. On `nitro/n5-stack`. |
 | 29 | **N3** | Measured edge capacity (opt-in) | yes | closed. Tag `nitro/n3/r1`, script `pbs/nitro/n3/run_n3.pbs`, stock binary, no fused ops, NaCl only. Cap = max per-rank shard edges 58,562 (job 9105628) × margin, rounded up to a multiple of 64, set as `EDGE_AC_CHUNK` (one chunk). Every arm passes NVT+NPT parity (|ΔPE| ≤ 2.9e-11 eV, max|ΔF| ≤ 8e-14 eV/Å) and runs 30 steps without an overflow error. N3-a ×1.05 (cap 61,504): gains 62.62, 62.71, 61.91 ms (jobs 9110935, 9111105, 9111230 on x4312c1s5b0n0, x4609c2s6b0n0, x4300c1s6b0n0); median 62.62 ms, bar 1.86 ms, **win**. N3-b ×1.10 (cap 64,448): 13.94, 14.68, 14.59 ms; median 14.59 ms, bar 2.50 ms, **win**. N3-c ×1.30 (cap 76,160, above 65,536, two chunks): −168.12, −166.35, −165.13 ms; median −166.35 ms, **loss**. Gain is not proportional to the padding removed (1.05 and 1.10 differ by 48 ms), so cap size matters beyond edge count. Opt-in only (N3-1: overflow is a hard error). Not a code change, so `nitro/n5-stack` is unmoved; step 31 combines it with the stack. |
 | 30 | **N4** | MOLE merge at export | yes | closed (N4-a win, 4.33 ms NaCl, opt-in export option; N4-b not attempted) |
-| 31 | **final stack** | All wins together, leave-one-out and add-one-in, vs BASE, both systems | yes | not started |
+| 31 | **final stack** | All wins together, leave-one-out and add-one-in, vs BASE, both systems | yes | closed. Tag `nitro/s31/r1` (`af77732`), scripts `pbs/nitro/s31/`. STACK = F1+F2+F4+F5 all layers + N3 cap (max shard edges × 1.05, multiple of 64: NaCl 61,504, ZIF-8 38,400) + N4 merge. Gates pass (NaCl job 9114417 |ΔPE| ≤ 5.8e-11 eV; ZIF-8 job 9114907 ≤ 2.9e-10 eV). ABBA vs BASE, 3 jobs on 3 nodes, win on both: **NaCl** 164.05, 161.11, 161.79 ms, median 161.79, bar 2.95, 825.8 → 661.9 ms (1.245×); **ZIF-8** 483.66, 481.92, 480.21 ms, median 481.92, bar 3.45, 873.9 → 392.0 ms (2.229×). Add-one-in and leave-one-out in the step 31 section. |
 | 32 | **F7** | Side-queue concurrency (deferred; opens only if the user asks) | n/a | deferred |
 
 Name legend: **H** = hardening, **Z** = ZIF-8 test system, **S** = SYCL prototype stage, **N** = optimization activity (N5.x = a stage inside N5), **F** = a fused block built inside an N5 step. Sub-items such as Z1.3 or N1-a belong to the step that names them.
@@ -767,3 +767,27 @@ Default block order is N5.4 → N5.5 → N5.6 → N5.7 → N5.8. N5.1 may reorde
 1. **Start N5 before N1 and N2?** Plan order says N1, N2, then N5. Default: keep the order (nothing opens early).
 2. **Block order** is default F2, F4, F5, F1, F3 until N5.1 measures shares. Say if you want a different order.
 3. (Removed in revision 8: there is no ceiling or stop rule by speed.)
+
+
+## Step 31 — final stack result (revision 29)
+
+Binary and tree: tag `nitro/s31/r1`. STACK = F1+F2+F4+F5 (all layers), N3 cap (×1.05), N4 MOLE merge. NaCl 14³ and ZIF-8 3×3×3, W=12, FP64, 30-step NVT ABBA versus nitro-base, medians of the three job gains. Systems are never pooled. Diagnostic arms are single-job (not replicated); only STACK has a replicated verdict.
+
+STACK (3 jobs, 3 nodes): NaCl 161.79 ms (bar 2.95), ZIF-8 481.92 ms (bar 3.45). Both win.
+
+| Arm (gain vs BASE, ms) | NaCl | ZIF-8 |
+|---|---|---|
+| AOI F1 | 19.10 | 21.92 |
+| AOI F2 | 29.91 | 26.96 |
+| AOI F4 | 73.53 | 208.64 |
+| AOI F5 | 4.61 | −2.65 |
+| AOI cap | 62.99 | 414.65 |
+| AOI merge | 5.72 | 7.18 |
+| LOO drop F1 | 144.67 | 470.56 |
+| LOO drop F2 | 137.66 | 465.81 |
+| LOO drop F4 | 115.44 | 448.60 |
+| LOO drop F5 | 159.92 | 478.05 |
+| LOO drop cap | 128.80 | 254.03 |
+| LOO drop merge | 157.89 | 476.90 |
+
+Not additive. ZIF-8 is dominated by the edge cap (about 44% of slots were padding), then F4. F5 and merge add little (F5 is slightly negative on ZIF-8 alone). Parity was gated on the STACK artifact only; the diagnostic arms were timed without a separate parity run. No NPT virial run for the stack. User still must push `uma-nitro` and the tags `nitro/n4/r4`, `nitro/s31/r1`.
