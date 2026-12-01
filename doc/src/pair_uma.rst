@@ -126,6 +126,42 @@ rank per GPU** with ``devices 1`` (the default).  Combining ``devices`` >
 The *ac*, *virial*, *decomp*, and *neigh* keywords are the only runtime
 API.  Process environment variables are not read for these knobs.
 
+Optional performance settings
+"""""""""""""""""""""""""""""
+
+The following settings are off by default.  With none of them set, the
+exported artifact and the energies and forces are those of the default
+path.  They are read from the process environment, not from pair_style
+keywords, and the export-time ones are written into the artifact
+manifest.  On Intel GPUs with an XPU build, each one reproduces the
+default path to FP64 round-off: on the NaCl and ZIF-8 test cells the
+potential energy changes by at most 5e-10 eV.
+
+Export time (``export_blocks_xpu.py``):
+
+* ``UMA_NITRO_FUSED`` is a comma list of fused-operator names chosen
+  from ``f1``, ``f2``, ``f3``, ``f4``, ``f5``.  The artifact then calls
+  the matching SYCL kernels.  LAMMPS refuses an artifact that names an
+  operator the build did not link.
+* ``UMA_NITRO_FUSED_LAYERS`` is ``all`` or a list of layer indices, and
+  requires ``UMA_NITRO_FUSED``.
+* ``UMA_NITRO_MERGE_MOLE=1`` folds the mixture-of-experts coefficients
+  into the weights at export.  It requires ``EXPORT_ATOMS``, since the
+  folded artifact is valid only for that composition, charge, and spin.
+  LAMMPS refuses to load it for a different one.
+
+Run time:
+
+* ``UMA_NITRO_N1=1`` builds the neighbor graph with a device cell list
+  instead of on the host.  ``UMA_NITRO_N1B=1`` also runs the candidate
+  pair search on the device (XPU only).  ``UMA_NITRO_N1_CELL_CAP``
+  sets the cell occupancy limit; a run that exceeds it stops with an
+  error.
+
+On the NaCl test cell, 12 tiles, ``UMA_NITRO_FUSED=f1,f2,f4,f5`` with
+``UMA_NITRO_FUSED_LAYERS=all`` and ``UMA_NITRO_MERGE_MOLE=1`` took the
+step time from 826 ms to 662 ms.
+
 Mixing, shift, table, tail correction, restart, rRESPA info
 """""""""""""""""""""""""""""""""""""""""""""""""""""""""""
 
