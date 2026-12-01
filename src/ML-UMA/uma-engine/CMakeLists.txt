@@ -155,33 +155,10 @@ if(UMA_ENGINE_USE_XPU)
     endif()
     message(STATUS "uma-engine: XCCL enabled (icpx object); icpx libs ${UMA_ICPX_LIBDIR}")
 
-    # Step 14 (S3). Same icpx object pattern as xccl_peer.o. The op is linked
-    # and its static registration runs; the stock model does not call it.
-    # compile_sycl.sh is the flag source that passed step 12.
-    set(_silu_dir "${CMAKE_CURRENT_SOURCE_DIR}/../../../pbs/nitro/s1")
-    set(_silu_src "${_silu_dir}/uma_sycl_silu.sycl.cpp")
-    set(_silu_obj "${CMAKE_CURRENT_BINARY_DIR}/uma_sycl_silu.o")
-    set(_silu_incs -I${_silu_dir})
-    foreach(_d ${TORCH_INCLUDE_DIRS})
-      list(APPEND _silu_incs -I${_d})
-    endforeach()
-    add_custom_command(
-      OUTPUT ${_silu_obj}
-      COMMAND ${_silu_dir}/compile_sycl.sh ${_silu_incs}
-              -c ${_silu_src} -o ${_silu_obj}
-      DEPENDS ${_silu_src}
-              ${_silu_dir}/uma_sycl_schema.h
-              ${_silu_dir}/compile_sycl.sh
-      COMMENT "Compiling uma_sycl_silu.sycl.cpp with icpx"
-      VERBATIM)
-    add_custom_target(uma_sycl_obj DEPENDS ${_silu_obj})
-    add_dependencies(uma_engine uma_sycl_obj)
-    target_link_libraries(uma_engine PUBLIC ${_silu_obj})
-    target_compile_definitions(uma_engine PRIVATE UMA_SYCL_OPS_LINKED)
-    message(STATUS "uma-engine: uma_sycl_silu.o linked (unused by the model)")
-
-    # Step 22 (N5.3). Same icpx object pattern as uma_sycl_silu.o. The schemas
-    # are linked; an empty UMA_NITRO_FUSED does not call them.
+    # Fused-op schemas (uma_n5::f1..f5). The object is linked and its static
+    # registration runs; an export without fused ops never calls them.
+    set(_uma_sycl_flags -fsycl -O2 -std=c++17 -fPIC -fp-model=precise
+        -D_GLIBCXX_USE_CXX11_ABI=1 -fsycl-targets=spir64_gen,spir64 -Xs "-device pvc")
     set(_n5_src "${CMAKE_CURRENT_SOURCE_DIR}/src/n5_ops.sycl.cpp")
     set(_n5_obj "${CMAKE_CURRENT_BINARY_DIR}/uma_n5_ops.o")
     set(_n5_incs -I${CMAKE_CURRENT_SOURCE_DIR}/include)
@@ -190,11 +167,10 @@ if(UMA_ENGINE_USE_XPU)
     endforeach()
     add_custom_command(
       OUTPUT ${_n5_obj}
-      COMMAND ${_silu_dir}/compile_sycl.sh ${_n5_incs}
+      COMMAND ${UMA_ICPX} ${_uma_sycl_flags} ${_n5_incs}
               -c ${_n5_src} -o ${_n5_obj}
       DEPENDS ${_n5_src}
               ${CMAKE_CURRENT_SOURCE_DIR}/include/uma/n5_ops.h
-              ${_silu_dir}/compile_sycl.sh
       COMMENT "Compiling n5_ops.sycl.cpp with icpx"
       VERBATIM)
     add_custom_target(uma_n5_obj DEPENDS ${_n5_obj})

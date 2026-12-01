@@ -14,9 +14,6 @@
 // namespace uma is a different symbol, and linking lmp then fails.
 extern "C" char **environ;
 
-#ifdef UMA_SYCL_OPS_LINKED
-extern "C" void uma_sycl_ops_linked_anchor();
-#endif
 #ifdef UMA_N5_OPS_LINKED
 extern "C" void uma_n5_ops_linked_anchor();
 #endif
@@ -90,9 +87,6 @@ void log_nitro_flags_once()
 {
   static std::once_flag once;
   std::call_once(once, [] {
-#ifdef UMA_SYCL_OPS_LINKED
-    uma_sycl_ops_linked_anchor();
-#endif
 #ifdef UMA_N5_OPS_LINKED
     uma_n5_ops_linked_anchor();
 #endif

@@ -7,7 +7,7 @@
 // come only from runtime_set. They never fall back to the process environment.
 // An allowlist of harness perf/debug and functional names, plus any
 // UMA_NITRO_* arm toggle, falls back to getenv when the map has no value.
-// The list is in runtime_config.cpp and pbs/nitro/ENV_AUDIT.md.
+// The list is in runtime_config.cpp.
 
 namespace uma {
 
