@@ -135,7 +135,7 @@ path.  They are read from the process environment, not from pair_style
 keywords, and the export-time ones are written into the artifact
 manifest.  On Intel GPUs with an XPU build, each one reproduces the
 default path to FP64 round-off: on the NaCl and ZIF-8 test cells the
-potential energy changes by at most 5e-10 eV.
+potential energy changes by less than 1e-9 eV.
 
 Export time (``export_blocks_xpu.py``):
 
