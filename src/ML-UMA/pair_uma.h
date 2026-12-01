@@ -78,6 +78,7 @@ class PairUMA : public Pair {
   void run_compute_single_tile(int eflag, int vflag, int nlocal, bool use_f64);
   void run_compute_gp(int eflag, int vflag, int nlocal, bool use_f64);
   void teardown_peer();  // collective-safe GP peer delete (dtor + reload)
+  void cleanup_artifact();  // optional: remove the loaded artifact (dtor only)
 
   // --- Multi-node spatial domain decomposition (Phase A, deep halo k=1) ------
   // Distinct from the mn_active GP-over-MPI path above. Under DD each rank owns
@@ -179,6 +180,8 @@ class PairUMA : public Pair {
   bool want_virial_flag_;                   // virial yes, or virial auto + barostat
   int virial_mode_;                         // VIRIAL_AUTO / YES / NO
   int ac_mode_;                             // AC_OFF / CHUNK / BLOCK / FULL
+  bool cleanup_artifact_;                   // cleanup yes: remove artifact at teardown
+  bool artifact_loaded_;                    // an artifact loaded without error
 };
 
 }    // namespace LAMMPS_NS

@@ -37,6 +37,7 @@
 #include "uma/mpi_peer_predictor.h"
 #include "uma/halo_context.h"
 #include "uma/runtime_config.h"
+#include "uma/artifact_cleanup.h"
 
 #if defined(UMA_ENGINE_USE_XPU)
 #include <c10/xpu/XPUCachingAllocator.h>
@@ -131,6 +132,8 @@ PairUMA::PairUMA(LAMMPS *lmp) : Pair(lmp)
   want_virial_flag_ = false;
   virial_mode_ = VIRIAL_AUTO;
   ac_mode_ = AC_OFF;
+  cleanup_artifact_ = false;
+  artifact_loaded_ = false;
   dd_active_ = false;
   dd_edge_count_ = 0;
   halo_buf_ = nullptr;
@@ -143,6 +146,7 @@ PairUMA::~PairUMA()
 {
   predictor.reset();
   teardown_peer();  // collective-safe GP peer teardown (see helper)
+  cleanup_artifact();  // after every artifact file has been released
   // install_halo_callbacks() captured `this` into the process-wide
   // HaloContext singleton via std::function. It outlives this PairUMA (a
   // `pair_style` redefinition or a second `run` after redefine leaves a
@@ -501,6 +505,7 @@ void PairUMA::settings(int narg, char **arg)
   // pair_style uma [precision double] [devices N]
   //               [virial auto|yes|no] [ac off|chunk|block|full]
   //               [decomp graph|spatial] [neigh lammps|engine]
+  //               [cleanup yes|no]
   // FP64 only. "precision mixed" is refused: the default neighbor-list path
   // requires double, multi-node/DD require double, and FP64 artifacts reject
   // a float32 compute dtype in Predictor::set_compute_dtype().
@@ -509,6 +514,7 @@ void PairUMA::settings(int narg, char **arg)
   devices_explicit = false;
   virial_mode_ = VIRIAL_AUTO;
   ac_mode_ = AC_OFF;
+  cleanup_artifact_ = false;
   dd_active_ = false;
   engine_build_graph_ = false;
   want_virial_flag_ = false;
@@ -574,6 +580,10 @@ void PairUMA::settings(int narg, char **arg)
       else
         error->all(FLERR, "Illegal pair_style uma neigh {}; expected lammps or engine",
                    arg[iarg + 1]);
+      iarg += 2;
+    } else if (strcmp(arg[iarg], "cleanup") == 0) {
+      if (iarg + 2 > narg) error->all(FLERR, "Illegal pair_style uma command");
+      cleanup_artifact_ = utils::logical(FLERR, arg[iarg + 1], false, lmp) != 0;
       iarg += 2;
     } else if (strcmp(arg[iarg], "double") == 0) {
       precision = PRECISION_DOUBLE;
@@ -646,6 +656,49 @@ void PairUMA::teardown_peer()
     if (have_min == 1) MPI_Barrier(world);  // all ranks have a peer -> safe
   }
   mpi_peer.reset();
+}
+
+// Optional end-of-simulation removal of the exported artifact (pair_style uma
+// cleanup yes). Runs from the destructor, after the predictor and peer are gone,
+// so every artifact file has already been read. Only exporter-written files are
+// removed (see uma::is_artifact_file_name); the directories go only when empty.
+// Collective on nprocs > 1: each rank removes its own w<W>/r<R> directory, all
+// ranks synchronize, then rank 0 removes the shared root. Skipped on every rank
+// unless every rank loaded an artifact, so a failed load keeps the files.
+// Never throws: a destructor must not, and a failed delete is only a warning.
+void PairUMA::cleanup_artifact()
+{
+  if (!cleanup_artifact_) return;
+  try {
+    const int nprocs = comm->nprocs;
+    const int me = comm->me;
+    int loaded = (artifact_loaded_ && !artifact_dir.empty()) ? 1 : 0;
+    if (nprocs > 1) MPI_Allreduce(MPI_IN_PLACE, &loaded, 1, MPI_INT, MPI_MIN, world);
+    if (loaded == 0) return;
+
+    uma::CleanupResult mine;
+    if (nprocs > 1 && !dd_active_)
+      mine = uma::cleanup_artifact_dir(uma::rank_artifact_dir(artifact_dir, nprocs, me));
+    int totals[3] = {mine.files_removed, mine.dirs_removed, mine.failures};
+    if (nprocs > 1) {
+      MPI_Barrier(world);
+      MPI_Allreduce(MPI_IN_PLACE, totals, 3, MPI_INT, MPI_SUM, world);
+    }
+    if (me == 0) {
+      const uma::CleanupResult root = uma::cleanup_artifact_root(artifact_dir, nprocs);
+      const int files = totals[0] + root.files_removed;
+      const int dirs = totals[1] + root.dirs_removed;
+      const int fails = totals[2] + root.failures;
+      if (root.skipped && files == 0)
+        utils::logmesg(lmp, "Pair uma: cleanup of '{}' skipped ({})\n", artifact_dir, root.reason);
+      else
+        utils::logmesg(lmp, "Pair uma: cleanup removed {} files and {} directories from '{}'{}\n",
+                       files, dirs, artifact_dir,
+                       fails ? fmt::format(" ({} could not be removed)", fails) : std::string());
+    }
+    artifact_loaded_ = false;
+  } catch (...) {
+  }
 }
 
 // The single-tile compute-device pick, moved verbatim
@@ -820,8 +873,12 @@ void PairUMA::load_predictor()
 {
   predictor.reset();
   teardown_peer();  // was an un-hardened `if(mpi_peer)MPI_Barrier` here
+  artifact_loaded_ = false;
 
-  if (init_mpi_peer()) return;  // multi-node edge-parallel peer built
+  if (init_mpi_peer()) {  // multi-node edge-parallel peer built
+    artifact_loaded_ = true;
+    return;
+  }
 
   try {
     // For devices>1 fork the GP worker before any parent CUDA init.
@@ -852,6 +909,7 @@ void PairUMA::load_predictor()
                    (precision == PRECISION_DOUBLE) ? "double" : "mixed", num_devices,
                    gp_label,
                    (precision == PRECISION_DOUBLE) ? "float64" : "float32");
+    artifact_loaded_ = true;
   } catch (const LAMMPSException &) {
     throw;  // preserve LAMMPS's own collective error handling; don't rewrap
   } catch (const std::exception &e) {
