@@ -15,6 +15,7 @@
 *.whl
 a.out
 __pycache__
+.ipynb_checkpoints
 
 Obj_*
 log.lammps
@@ -60,99 +61,16 @@ src/Makefile.package.settings-e
 /cmake/build/x64-Debug-Clang
 /install/x64-GUI-MSVC
 /install
+/NewTest
+/test
+/dev
 .Rhistory
-build-uma-v7/
-src/ML-UMA/uma-engine/build-cpp-mp-v7/
-frozen/
-build-uma-mn/
-src/ML-UMA/uma-engine/build-cpp-mp-mn/
+/.github/release_steps.html
+/.github/release_steps.epub
 
-# ---- migration hygiene (do not track results/scratch across HPCs) --------
-/uma-parity-*.out
-src/ML-UMA/uma-engine/tests/*-2103*.out
-src/ML-UMA/uma-engine/tests/*-2098*.out
-src/ML-UMA/uma-engine/tests/*-208*.out
-src/ML-UMA/uma-engine/tests/pmix-probe-*.out
-src/ML-UMA/uma-engine/tests/m*_gate_work_*/
-src/ML-UMA/uma-engine/tests/mn_parity*_work_*/
-src/ML-UMA/uma-engine/tests/*_result.json
-src/ML-UMA/uma-engine/build-smoke/
-src/ML-UMA/uma-engine/build-shard-smoke/
-src/ML-UMA/uma-engine/artifacts/
-src/ML-UMA/examples/*/results/
-src/ML-UMA/examples/nacl_nsweep/artifacts/
-src/ML-UMA/examples/nacl9_2node/artifacts/
-src/ML-UMA/examples/*/logs/
-src/ML-UMA/examples/multi_gpu_nacl6/agent_stamps/cpp_libtorch/force_gate_*/
-src/ML-UMA/examples/multi_gpu_nacl6/agent_stamps/cpp_libtorch/force_sweep_*/
-src/ML-UMA/examples/multi_gpu_nacl6/agent_stamps/cpp_libtorch/monitor_10m.pid
-src/ML-UMA/examples/multi_gpu_nacl6/agent_stamps/cpp_libtorch/tick_loop.pid
-src/ML-UMA/examples/multi_gpu_nacl6/agent_stamps/cpp_libtorch/active_jobid
-src/ML-UMA/examples/multi_gpu_nacl6/agent_stamps/cpp_libtorch/agent_id.txt
-src/ML-UMA/examples/multi_gpu_nacl6/agent_stamps/active_jobid.txt
-src/ML-UMA/examples/multi_gpu_nacl6/agent_stamps/test_prep_done.json
-src/ML-UMA/examples/multi_gpu_nacl6/agent_stamps/cpp_libtorch/perf_campaign/.v7_*
-src/ML-UMA/examples/multi_gpu_nacl6/agent_stamps/cpp_libtorch/perf_campaign/.w18_jobid
-src/ML-UMA/examples/multi_gpu_nacl6/agent_stamps/cpp_libtorch/perf_campaign/active_jobids.txt
-src/ML-UMA/examples/multi_gpu_nacl6/agent_stamps/cpp_libtorch/perf_campaign/tier*_jobs.txt
-src/ML-UMA/examples/multi_gpu_nacl6/agent_stamps/cpp_libtorch/perf_campaign/tier*_export_job.txt
-src/ML-UMA/examples/nacl9_2node/.alchemi_2node_n8_jobid
-
-# Reduced-precision (.extxyz, %.8f) geometries are NOT tracked: the full-precision
-# LAMMPS .data is the single authoritative geometry source for all tests. Mixing
-# an 8-digit extxyz with a 16-digit .data inflated water888 |dE| by ~1e-7 eV.
-src/ML-UMA/examples/multi_gpu_nacl6/structures/nacl6_rattle_fixed.extxyz
-src/ML-UMA/examples/water888/water_nvt_300K.extxyz
-# Full-precision extxyz derived on-the-fly from .data by the P0 MP export.
-src/ML-UMA/uma-engine/artifacts/**/_p0_geom/
-
-# PBS job stdout/stderr logs (Polaris: <jobname>.o<id> / .e<id>)
-*.o[0-9]*
-*.e[0-9]*
-# P0 job result dirs (regenerated per run)
-src/ML-UMA/examples/polaris_p0/results/
-# uma-engine C++ build trees
-src/ML-UMA/uma-engine/build-cpp-mp/
-src/ML-UMA/uma-engine/build-cpp-mp-*/
-
-# vendored NCCL lib is a symlink into the conda env (regenerate via env_polaris)
-src/ML-UMA/uma-engine/third_party/nccl/lib/
-# M3 results + derived geometry
-src/ML-UMA/examples/polaris_m3/results/
-
-# core dumps from OOM/killed runs
-core.[0-9]*
-# built managed allocator (regenerate via nvcc in the PBS job)
-src/ML-UMA/examples/polaris_m3/libmanaged_alloc.so
-# UMA paper PDF (large binary reference, not source)
-src/ML-UMA/*.pdf
-
-# P3.2: PBS job outputs / scratch — never commit run artifacts.
-scripts/out/
-scripts/*.o[0-9]*
-scripts/*.e[0-9]*
-*.o[0-9]*
-# PBS -k doe stdout files land in the submit dir with the job name
-par_gate.o[0-9]*
-final_pp.o[0-9]*
-rebuild.o[0-9]*
-p1_agfd.o[0-9]*
-virial*.o[0-9]*
-# ld-compat shims created by gate jobs
-scripts/**/compat/
-
-# P3.2: stale standalone engine build trees (regenerate via CMake)
-src/ML-UMA/uma-engine/build-xpu/
-src/ML-UMA/uma-engine/build-xpu-*/
-
-# Tier-2 CPU CI build tree (ci/tier2_cpu_build.sh) — regenerated, never committed
-src/ML-UMA/uma-engine/build-cpu-ci/
-src/ML-UMA/uma-engine/build-cpu-ci.*.log
-src/ML-UMA/uma-engine/build-cpu-ci.*.err
-
-# DD example run scratch (compat shims, logs)
-src/ML-UMA/examples/multinode-dd/run_dd_*/
-
-# ASAN CI build tree (ci/asan_build.sh)
-src/ML-UMA/uma-engine/build-asan-ci/
-src/ML-UMA/uma-engine/build-asan-ci.*
+# Claude code generated/maintained files
+/CLAUDE.md
+/plans
+/CLAUDE.local.md
+/.claude/settings.local.json
+/.claude/scheduled_tasks.lock

@@ -909,7 +909,7 @@ def main() -> int:
             "block export (TRACE_DEV=xpu) needs 1 visible XPU tile; run on a "
             "compute node. (login node has no XPU: py_compile / dry-run only.)")
     try:
-        from fairchem_xpu_parallel import patch_fairchem_xpu_device
+        from fairchem_xpu_device import patch_fairchem_xpu_device
         patch_fairchem_xpu_device()
     except Exception as exc:  # noqa: BLE001
         # Optional FairChem XPU device enablement. This tree does not vendor the

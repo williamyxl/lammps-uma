@@ -1,82 +1,46 @@
 # uma-engine — GPU-persistent LibTorch UMA inference
 
-Native C++/CUDA engine for FairChem UMA (`uma-s-1p2`). Vendored under
-`lammps/src/ML-UMA/uma-engine/` and linked by package **ML-UMA**.
+Native C++ engine for FairChem UMA, vendored under
+`src/ML-UMA/uma-engine/` and linked by package **ML-UMA**.
 
-Produces energy and forces from positions. Neighbor list is built on **CPU then
-uploaded** in v1; the TorchScript module and work tensors remain on the GPU
-across MD/minim steps and reuse storage when `N` is fixed.
+Produces energy and forces from positions. Forces are
+`forces = -dE/dpos` via autograd on a TorchScript energy module.
 
-Forces: `forces = -dE/dpos` via `torch::autograd::grad` on a differentiable
-energy TorchScript module (same idea as FairChem `compute_forces`).
-
-**Precision:** production / LAMMPS campaigns use **FP64** artifacts
-(`*-f64`). Mixed / FP32 export is disabled for campaigns.
+**Precision:** LAMMPS `pair_style uma` is FP64-only (`*-f64` artifacts).
+`precision mixed` is refused.
 
 ## Checkpoints vs artifacts
 
-| Item | Path | Notes |
-|------|------|-------|
-| Multihead checkpoint | `workdir/uma-cache/uma-s-1p2.pt` | FairChem Hydra `.pt` (Python only) |
-| LibTorch artifact | `artifacts/uma-s-1p2-<task>-f64/` | TorchScript; one energy task per dir |
+LibTorch cannot load a FairChem multihead Hydra `.pt` checkpoint.
+Export traces one energy task head (`omat`, `odac`, `omol`, …) into an
+artifact directory. `pair_coeff` names that directory.
 
-LibTorch **cannot** load the multihead checkpoint directly. Export traces one
-task head at a time (`omat`, `odac`, `omol`, `oc20`, …).
-
-## Export artifact(s)
-
-Script: [`python/export_artifact.py`](python/export_artifact.py)
+One MPI rank:
 
 ```bash
-source $CONDA_SETUP && conda activate uma312
-ROOT=$ROOT
-ENG=$ROOT/src/ML-UMA/uma-engine
-CKPT=$UMA_CHECKPOINT
-
-# Single task (omat) FP64 — default for LAMMPS getting_started
-PYTHONPATH=$ENG/python:$PYTHONPATH python $ENG/python/export_artifact.py \
-  --checkpoint $CKPT --dtype float64 --task omat \
-  --output $ENG/artifacts/uma-s-1p2-omat-f64
-
-# All energy task heads FP64 (oc20 oc22 oc25 omat odac omc omol)
-PYTHONPATH=$ENG/python:$PYTHONPATH python $ENG/python/export_artifact.py \
-  --checkpoint $CKPT --dtype float64 --all-tasks --skip-existing \
-  --artifacts-root $ENG/artifacts
-
-# Or via SLURM:
-# sbatch $ROOT/src/ML-UMA/examples/getting_started/export_all_tasks_fp64.slurm
+python src/ML-UMA/uma-engine/python/export_artifact.py \
+  --checkpoint $UMA_CHECKPOINT --dtype float64 --task omat \
+  --output /path/to/uma-s-1p2-omat-f64
 ```
 
-Each artifact directory contains `model_traced.pt` + `metadata.json`.
-`pair_coeff` points at the **directory** for the task you want.
+W MPI ranks (`decomp graph`, one GPU per rank) need per-rank shards
+`OUT/w{W}/r{R}/`, not the single-file export above:
+
+```bash
+ENG=src/ML-UMA/uma-engine
+export PYTHONPATH=$ENG/python TRACE_DEV=cuda
+export EXPORT_WORLD=2 N_LIST=3 OUT=/path/to/uma-s-1p2-omat-f64-w2
+for R in 0 1; do EXPORT_RANK=$R python $ENG/python/export_blocks_xpu.py; done
+```
+
+`N_LIST` is the NaCl rocksalt repeat used as the trace sample (the
+PACKAGES/uma example is 3×3×3). Changing atom count or W requires a new
+export. Do not commit checkpoints or artifacts (FAIR Chemistry License).
 
 ## Build
 
-Usually built as part of LAMMPS (`scripts/build_lammps_uma.sh`). Standalone:
+Built as part of LAMMPS (`-D PKG_ML-UMA=on`). It is not a standalone
+CMake project: `json.h` comes from the LAMMPS `src/` tree.
 
-```bash
-source $CONDA_SETUP && conda activate uma312
-ENG=$ROOT/src/ML-UMA/uma-engine
-TORCH_CMAKE=$(python -c "import torch; print(torch.utils.cmake_prefix_path)")
-cmake -S $ENG -B $ENG/build \
-  -DCMAKE_PREFIX_PATH="$TORCH_CMAKE" \
-  -DCMAKE_BUILD_TYPE=Release \
-  -DUMA_ENGINE_USE_CUDA=ON
-cmake --build $ENG/build -j$(nproc)
-```
-
-## Parity (omat FP64)
-
-```bash
-ENG=$ROOT/src/ML-UMA/uma-engine
-PYTHONPATH=$ENG/python:$PYTHONPATH python $ENG/python/parity_nacl.py \
-  --dtype float64 --artifact $ENG/artifacts/uma-s-1p2-omat-f64
-./$ENG/build/uma_parity_cli $ENG/artifacts/uma-s-1p2-omat-f64
-```
-
-## Precision modes
-
-| Mode | Artifact | Status |
-|------|----------|--------|
-| `precision double` | `uma-s-1p2-<task>-f64` | **use this** |
-| `precision mixed` | (none) | **refused** by `pair_style uma` |
+Intel GPU: `-D UMA_ENGINE_USE_XPU=on` (disables CUDA). See
+`cmake/Modules/Packages/ML-UMA.cmake`.

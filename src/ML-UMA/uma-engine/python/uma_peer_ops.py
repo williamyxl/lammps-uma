@@ -2,7 +2,7 @@
 
 Registered as ``torch.ops.uma_peer.*`` so ``torch.jit.trace`` records them into
 ``model_mp_w*_r*.pt``. C++ registers the same schemas and implements them with
-``uma::kokkos_peer`` + a process-wide PeerContext (no MPI / c10d / Ray).
+``uma::uma_peer`` + a process-wide PeerContext (no MPI / c10d / Ray).
 
 Export-time kernels are single-rank stand-ins (identity / local pad-cat) so
 tracing can run on CPU or one GPU; runtime C++ replaces the kernels.

@@ -1,5 +1,6 @@
 #include "uma/peer_context.h"
 #include "uma/xccl_peer.h"
+#include "uma/runtime_config.h"
 
 #include <cstdlib>
 #include <stdexcept>
@@ -17,11 +18,11 @@ PeerContext& PeerContext::instance() {
   return ctx;
 }
 
-void PeerContext::reset_shared(kokkos_peer::SharedPeerGatherSlot* slot) {
+void PeerContext::reset_shared(uma_peer::SharedPeerGatherSlot* slot) {
   std::lock_guard<std::mutex> lk(mu_);
   slot_ = slot;
   world_ = slot ? slot->world() : 1;
-  if (slot) kokkos_peer::enable_peer_access(world_);
+  if (slot) uma_peer::enable_peer_access(world_);
 }
 
 void PeerContext::clear() {
@@ -32,7 +33,7 @@ void PeerContext::clear() {
 
 int PeerContext::world() const { return world_; }
 
-kokkos_peer::SharedPeerGatherSlot& PeerContext::slot() {
+uma_peer::SharedPeerGatherSlot& PeerContext::slot() {
   if (!slot_) {
     throw std::runtime_error("PeerContext: shared slot not set");
   }
@@ -47,7 +48,7 @@ int PeerContext::thread_rank() { return instance().process_rank_; }
 #if defined(UMA_ENGINE_USE_CUDA) && !defined(UMA_ENGINE_USE_XPU)
 // xccl_peer.cpp (XPU-only) defines this; CUDA needs a no-op so mpi_peer_predictor
 // can link UMA_MP_PERF logging.
-namespace kokkos_peer {
+namespace uma_peer {
 void peer_perf_read_reset(double& ag_ms, int& ag_n, double& ag_bytes,
                           double& ar_ms, int& ar_n, double& ar_bytes) {
 #if defined(UMA_ENGINE_USE_NCCL)
@@ -72,7 +73,7 @@ void peer_split_read_reset(double& ag_wait_ms, double& ag_drain_ms,
   ar_wait_ms = 0.0;
   ar_drain_ms = 0.0;
 }
-}  // namespace kokkos_peer
+}  // namespace uma_peer
 #endif
 
 // G9/S7: register_uma_peer_ops() was an empty no-op with 4 call sites that did
@@ -93,8 +94,8 @@ torch::Tensor uma_peer_op_all_gather_nodes(const torch::Tensor& local,
   auto& ctx = PeerContext::instance();
   const int world = ctx.world();
   const int rank = PeerContext::thread_rank();
-  const int64_t pad = kokkos_peer::padded_local_size(n_atoms, world);
-  auto padded = kokkos_peer::pad_nodes(local.contiguous(), pad);
+  const int64_t pad = uma_peer::padded_local_size(n_atoms, world);
+  auto padded = uma_peer::pad_nodes(local.contiguous(), pad);
   return ctx.slot().all_gather_concat(rank, padded, n_atoms);
 }
 
@@ -117,7 +118,7 @@ class AllReduceSumFn : public torch::autograd::Function<AllReduceSumFn> {
   static torch::autograd::variable_list backward(
       torch::autograd::AutogradContext* /*ctx*/,
       torch::autograd::variable_list grad_outputs) {
-    const char* mode = std::getenv("UMA_ALLREDUCE_WITH_GRAD_BWD");
+    const char* mode = uma::runtime_get("UMA_ALLREDUCE_WITH_GRAD_BWD");
     // Default ON for process-per-rank (sweep 20925383: needed for F green).
     const bool ar_bwd = !(mode && std::string(mode) == "0");
     if (ar_bwd) {
@@ -150,7 +151,7 @@ class AllGatherNodesFn : public torch::autograd::Function<AllGatherNodesFn> {
     auto summed = uma_peer_op_all_reduce_sum(g);
     const int world = PeerContext::instance().world();
     const int rank = PeerContext::thread_rank();
-    auto sizes = kokkos_peer::size_list(n_atoms, world);
+    auto sizes = uma_peer::size_list(n_atoms, world);
     int64_t start = 0;
     for (int r = 0; r < rank; ++r) start += sizes[static_cast<size_t>(r)];
     const int64_t nloc = sizes[static_cast<size_t>(rank)];

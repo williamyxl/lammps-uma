@@ -14,11 +14,11 @@ class PeerContext {
  public:
   static PeerContext& instance();
 
-  void reset_shared(kokkos_peer::SharedPeerGatherSlot* slot);
+  void reset_shared(uma_peer::SharedPeerGatherSlot* slot);
   void clear();
 
   int world() const;
-  kokkos_peer::SharedPeerGatherSlot& slot();
+  uma_peer::SharedPeerGatherSlot& slot();
 
   // Process-per-rank: rank is process-global (NOT thread_local). Autograd
   // engine worker threads must see the same rank for mid-backward collectives.
@@ -30,7 +30,7 @@ class PeerContext {
   std::mutex mu_;
   int world_ = 1;
   int process_rank_ = 0;
-  kokkos_peer::SharedPeerGatherSlot* slot_ = nullptr;  // not owned
+  uma_peer::SharedPeerGatherSlot* slot_ = nullptr;  // not owned
 };
 
 // (G9/S7: register_uma_peer_ops() removed — was an empty no-op.)

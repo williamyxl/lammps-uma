@@ -1,7 +1,7 @@
 // Native oneCCL (XCCL) on-device peer collectives for same-node XPU tiles.
 //
 // COMPILED WITH icpx (SYCL). All SYCL / oneCCL types are confined to this TU.
-// The rest of the engine (GCC) sees only the opaque uma::kokkos_peer::XcclPeer
+// The rest of the engine (GCC) sees only the opaque uma::uma_peer::XcclPeer
 // interface in xccl_peer.h.
 //
 // Data path: ccl::allreduce / ccl::allgather on XPU USM device buffers using a
@@ -12,6 +12,7 @@
 // others create_kvs(address). MPI touches only the KVS address, never data.
 
 #include "uma/xccl_peer.h"
+#include "uma/runtime_config.h"
 
 #include <chrono>
 #include <cstdlib>
@@ -27,7 +28,7 @@
 #include <c10/xpu/XPUStream.h>
 
 namespace uma {
-namespace kokkos_peer {
+namespace uma_peer {
 
 // opt6-diag: per-rank accumulators for collective cost (UMA_PEER_PERF=1). The
 // caller (mpi_peer_predictor) reads+resets these each force call to see how much
@@ -49,7 +50,7 @@ inline double now_ms() {
 }
 inline bool split_enabled() {
   static const bool on = [] {
-    const char* e = std::getenv("UMA_PEER_SPLIT");
+    const char* e = uma::runtime_get("UMA_PEER_SPLIT");
     return e && e[0] == '1';
   }();
   return on;
@@ -71,9 +72,9 @@ class XcclPeerImpl final : public XcclPeer {
   XcclPeerImpl(int rank, int world, int device_index, int comm_f)
       : rank_(rank), world_(world) {
     (void)device_index;
-    // P7.1: 0 -> MPI_COMM_WORLD (historical); else convert the Fortran handle to
-    // the caller's real communicator so the KVS rendezvous runs on the LAMMPS
-    // world under -partition / library / MDI.
+    // 0 -> MPI_COMM_WORLD; else convert the Fortran handle to the caller's
+    // real communicator so the KVS rendezvous runs on the LAMMPS world under
+    // -partition / library / MDI.
     boot_comm_ = (comm_f == 0) ? MPI_COMM_WORLD : MPI_Comm_f2c(comm_f);
     static std::once_flag ccl_init_once;
     std::call_once(ccl_init_once, [] { ccl::init(); });
@@ -175,7 +176,7 @@ class XcclPeerImpl final : public XcclPeer {
  private:
   int rank_;
   int world_;
-  MPI_Comm boot_comm_ = MPI_COMM_WORLD;  // P7.1: KVS rendezvous comm
+  MPI_Comm boot_comm_ = MPI_COMM_WORLD;  // KVS rendezvous comm
   sycl::device sycl_dev_;
   sycl::context sycl_ctx_;
   sycl::queue* queue_ = nullptr;
@@ -206,5 +207,5 @@ void peer_split_read_reset(double& ag_wait_ms, double& ag_drain_ms,
   g_ar_wait_ms = 0.0; g_ar_drain_ms = 0.0;
 }
 
-}  // namespace kokkos_peer
+}  // namespace uma_peer
 }  // namespace uma

@@ -29,11 +29,14 @@
 #include "neighbor.h"
 #include "neigh_request.h"
 #include "neigh_list.h"
+#include "platform.h"
 #include "utils.h"
+#include "fmt/format.h"
 
 #include "uma/predictor.h"
 #include "uma/mpi_peer_predictor.h"
 #include "uma/halo_context.h"
+#include "uma/runtime_config.h"
 
 #if defined(UMA_ENGINE_USE_XPU)
 #include <c10/xpu/XPUCachingAllocator.h>
@@ -44,30 +47,40 @@
 #include <unistd.h>
 
 #include <algorithm>  // std::stable_sort for the multi-node tag ordering
-#include <limits>     // P7.2: int32 overflow guard on atom->natoms
+#include <limits>     // int32 overflow guard on atom->natoms
 #include <cmath>      // std::lround for ghost->integer-image recovery
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
-#include <initializer_list>  // brace-init list in the M0 device-binding loop
+#include <string>
+#include <initializer_list>  // brace-init list in the device-binding loop
 #include <vector>
 
 using namespace LAMMPS_NS;
 
-// P4.1: one validated bool-env parse (replaces the ad-hoc `e[0]=='1'&&e[1]=='\0'`
-// idiom scattered across the file). Accepts exactly "0"/"1"; any other value is a
-// config error (warned, treated as the default) rather than silently ignored.
-// See docs/ENV_VARS.md for the full catalog of UMA_* variables.
-static bool uma_env_bool(const char *name, bool dflt, Error *error = nullptr)
+static int uma_ac_from_string(const char *e)
 {
-  const char *e = std::getenv(name);
-  if (e == nullptr || e[0] == '\0') return dflt;
-  if (e[0] == '1' && e[1] == '\0') return true;
-  if (e[0] == '0' && e[1] == '\0') return false;
-  if (error)
-    error->warning(FLERR, "Ignoring non-boolean value '{}' for {} (expected 0 or 1)",
-                   e, name);
-  return dflt;
+  if (e == nullptr || e[0] == '\0') return PairUMA::AC_OFF;
+  if (strcmp(e, "off") == 0 || strcmp(e, "0") == 0) return PairUMA::AC_OFF;
+  if (strcmp(e, "chunk") == 0) return PairUMA::AC_CHUNK;
+  if (strcmp(e, "block") == 0) return PairUMA::AC_BLOCK;
+  if (strcmp(e, "full") == 0 || strcmp(e, "1") == 0) return PairUMA::AC_FULL;
+  return PairUMA::AC_OFF;
+}
+
+static const char *uma_ac_name(int mode)
+{
+  if (mode == PairUMA::AC_CHUNK) return "chunk";
+  if (mode == PairUMA::AC_BLOCK) return "block";
+  if (mode == PairUMA::AC_FULL) return "full";
+  return "off";
+}
+
+static const char *uma_virial_name(int mode)
+{
+  if (mode == PairUMA::VIRIAL_YES) return "yes";
+  if (mode == PairUMA::VIRIAL_NO) return "no";
+  return "auto";
 }
 
 static const char *const elements_uma[] = {
@@ -95,7 +108,7 @@ PairUMA::PairUMA(LAMMPS *lmp) : Pair(lmp)
   restartinfo = 0;
   one_coeff = 1;
   manybody_flag = 1;
-  // P0'.1: this pair style does not compute the virial. Setting this flag stops
+  // This pair style does not compute the virial. Setting this flag stops
   // Pair::ev_setup from enabling fdotr and silently zeroing virial[] (which made
   // `thermo` pressure report only the kinetic term with no warning). We then also
   // refuse loudly in compute() if a global virial is actually requested, rather
@@ -104,7 +117,7 @@ PairUMA::PairUMA(LAMMPS *lmp) : Pair(lmp)
   map = nullptr;
   predictor = nullptr;
   mpi_peer = nullptr;
-  gpus_per_node = 4;  // override via UMA_GPUS_PER_NODE
+  gpus_per_node = 4;
   cutoff = 6.0;
   precision = PRECISION_DOUBLE;
   num_devices = 1;
@@ -113,16 +126,12 @@ PairUMA::PairUMA(LAMMPS *lmp) : Pair(lmp)
   mn_rank = 0;
   mn_active = false;
   list = nullptr;
-  // A/B switch: UMA_ENGINE_BUILD_GRAPH=1 forces the old path where the engine
-  // rebuilds its own graph (known-good reference). Default consumes the LAMMPS NL.
-  engine_build_graph_ = uma_env_bool("UMA_ENGINE_BUILD_GRAPH", false, error);
-  // P0'.1 step 2: opt-in single-tile virial/stress (strain autograd). Off by
-  // default so ordinary NVE/NVT runs keep the byte-identical energy/force path.
-  want_virial_flag_ = uma_env_bool("UMA_COMPUTE_VIRIAL", false, error);
-  // Multi-node spatial domain decomposition (Phase A, deep halo k=1). Separate
-  // from the mn_active GP-over-MPI path. Each rank owns a LAMMPS subdomain and
-  // uses the single-tile Predictor on its owned+ghost atoms.
-  dd_active_ = uma_env_bool("UMA_DD", false, error);
+  // Product defaults. settings() may override via pair_style keywords.
+  engine_build_graph_ = false;
+  want_virial_flag_ = false;
+  virial_mode_ = VIRIAL_AUTO;
+  ac_mode_ = AC_OFF;
+  dd_active_ = false;
   dd_edge_count_ = 0;
   halo_buf_ = nullptr;
   halo_per_node_ = 0;
@@ -133,8 +142,8 @@ PairUMA::PairUMA(LAMMPS *lmp) : Pair(lmp)
 PairUMA::~PairUMA()
 {
   predictor.reset();
-  teardown_peer();  // P0'.5: collective-safe GP peer teardown (see helper)
-  // P0'.4: install_halo_callbacks() captured `this` into the process-wide
+  teardown_peer();  // collective-safe GP peer teardown (see helper)
+  // install_halo_callbacks() captured `this` into the process-wide
   // HaloContext singleton via std::function. It outlives this PairUMA (a
   // `pair_style` redefinition or a second `run` after redefine leaves a
   // TorchScript custom op holding a freed `this`). Clear the callbacks here so
@@ -255,8 +264,7 @@ void PairUMA::compute(int eflag, int vflag)
   // cumulative from process start, so the last line is the run peak; the
   // fail line is what was allocated when the step threw (including OOM).
   auto mem_peak = [&](const char* tag) {
-    const char* e = std::getenv("UMA_MEM_PEAK");
-    if (!e || e[0] != '1') return;
+    if (!uma::runtime_flag_1("UMA_MEM_PEAK")) return;
     const auto agg = static_cast<size_t>(c10::CachingAllocator::StatType::AGGREGATE);
     double alloc = 0.0;
     double reserved = 0.0;
@@ -307,7 +315,7 @@ void PairUMA::run_compute_single_tile(int /*eflag*/, int /*vflag*/, int nlocal,
 {
   double **f = atom->f;
   uma::Prediction result;
-  // P0'.1 step 2: request the virial (strain autograd), single-tile only. Gated
+  // Request the virial (strain autograd), single-tile only. Gated
   // by BOTH an explicit opt-in (want_virial_flag_, from UMA_COMPUTE_VIRIAL=1 or a
   // pair_style keyword) AND LAMMPS actually needing a global virial this step.
   // NOT triggered by vflag_global alone: LAMMPS sets that on step 0 for the
@@ -331,7 +339,7 @@ void PairUMA::run_compute_single_tile(int /*eflag*/, int /*vflag*/, int nlocal,
     else
       error->all(FLERR,
                  "Pair style uma: LAMMPS-neighbor-list path requires precision "
-                 "double; set UMA_ENGINE_BUILD_GRAPH=1 for the mixed path");
+                 "double; use 'neigh engine' only as a debug fallback");
   } else if (use_f64) {
     result = predictor->predict_host(nlocal, pos_buf_d.data(), z_buf.data(), cell_buf, pbc_buf,
                                      force_buf.data());
@@ -345,7 +353,7 @@ void PairUMA::run_compute_single_tile(int /*eflag*/, int /*vflag*/, int nlocal,
     f[i][2] += force_buf[3 * i + 2];
   }
   if (eflag_global) eng_vdwl += result.energy;
-  // P0'.1 step 2: publish the global virial (W = -dE/dstrain) into LAMMPS.
+  // Publish the global virial (W = -dE/dstrain) into LAMMPS.
   if (vflag_global && result.has_virial) {
     for (int k = 0; k < 6; k++) virial[k] += result.virial[k];
   }
@@ -368,7 +376,7 @@ void PairUMA::run_compute_gp(int /*eflag*/, int /*vflag*/, int nlocal, bool use_
   if (!use_f64)
     error->all(FLERR, "Pair style uma: multi-node requires precision double");
 
-  // H8 FIX (audit PART H / rev 31): validate the peer predictor BEFORE the four
+  // Validate the peer predictor BEFORE the four
   // MPI_Allgather(v) collectives below. The check used to live after them, so a
   // rank whose mpi_peer failed to initialise would abort while its siblings
   // blocked inside the collectives -> deadlock. mpi_peer is built collectively in
@@ -376,12 +384,12 @@ void PairUMA::run_compute_gp(int /*eflag*/, int /*vflag*/, int nlocal, bool use_
   if (!mpi_peer)
     error->all(FLERR, "Pair style uma: multi-node peer predictor not initialized");
 
-  // P7.2 (audit rev 26 §G.18.6 / A8): atom->natoms is a 64-bit bigint but the GP
+  // atom->natoms is a 64-bit bigint but the GP
   // gather path uses int counts/indices throughout (MPI_Allgatherv counts, vesin
   // indices). Rather than silently narrow >2^31 atoms into a negative/garbage int
   // (silent wrong physics), fail loudly. Full 64-bit GP support is deferred; the
   // guard makes the limit explicit and safe.
-  // H7 FIX (audit PART H / rev 31): the MPI_Allgatherv counts/displacements are
+  // The MPI_Allgatherv counts/displacements are
   // `int`, and the POSITION gather multiplies them by 3 (counts3/displs3 and
   // nlocal*3). So the binding limit is 3*natoms <= INT_MAX, not natoms <= INT_MAX:
   // a global count in (INT_MAX/3, INT_MAX] passes the old guard but silently
@@ -448,13 +456,13 @@ void PairUMA::run_compute_gp(int /*eflag*/, int /*vflag*/, int nlocal, bool use_
   mn_force_sorted.assign(static_cast<size_t>(natoms_global) * 3, 0.0);
   // Edge-parallel, ACTIVATION-sharded: each rank evaluates its 1/world edge shard
   // of the FULL tag-ordered system and the NCCL all_reduce inside the peer sums
-  // force contributions across all GPUs. G.4 (audit): only the model ACTIVATIONS
+  // force contributions across all GPUs. Only the model ACTIVATIONS
   // are ~O(N/world); the assembled system (tags/pos/forces, gathered above) and the
   // per-step Allgather comm are O(N) PER RANK. That activation saving is what lets
   // systems too big for one GPU's activation memory run across nodes (e.g. NaCl
   // 8x8x8 = 4096); it is NOT a full O(N/world) memory/comm decomposition — that is
   // the DD path's goal.
-  // (H8: the !mpi_peer guard now runs at the top of this function, before the
+  // (The !mpi_peer guard now runs at the top of this function, before the
   // Allgather collectives, so no post-collective check is needed here.)
   result = mpi_peer->predict_host(natoms_global, mn_pos_sorted.data(),
                                   mn_z_sorted.data(), cell_buf, pbc_buf,
@@ -491,12 +499,19 @@ void PairUMA::run_compute_gp(int /*eflag*/, int /*vflag*/, int nlocal, bool use_
 void PairUMA::settings(int narg, char **arg)
 {
   // pair_style uma [precision double] [devices N]
+  //               [virial auto|yes|no] [ac off|chunk|block|full]
+  //               [decomp graph|spatial] [neigh lammps|engine]
   // FP64 only. "precision mixed" is refused: the default neighbor-list path
   // requires double, multi-node/DD require double, and FP64 artifacts reject
   // a float32 compute dtype in Predictor::set_compute_dtype().
   precision = PRECISION_DOUBLE;
   num_devices = 1;
   devices_explicit = false;
+  virial_mode_ = VIRIAL_AUTO;
+  ac_mode_ = AC_OFF;
+  dd_active_ = false;
+  engine_build_graph_ = false;
+  want_virial_flag_ = false;
 
   int iarg = 0;
   while (iarg < narg) {
@@ -519,6 +534,47 @@ void PairUMA::settings(int narg, char **arg)
         error->all(FLERR, "Illegal pair_style uma devices {}; must be >= 1", num_devices);
       devices_explicit = true;
       iarg += 2;
+    } else if (strcmp(arg[iarg], "virial") == 0) {
+      if (iarg + 2 > narg) error->all(FLERR, "Illegal pair_style uma command");
+      if (strcmp(arg[iarg + 1], "auto") == 0)
+        virial_mode_ = VIRIAL_AUTO;
+      else if (strcmp(arg[iarg + 1], "yes") == 0)
+        virial_mode_ = VIRIAL_YES;
+      else if (strcmp(arg[iarg + 1], "no") == 0)
+        virial_mode_ = VIRIAL_NO;
+      else
+        error->all(FLERR, "Illegal pair_style uma virial {}; expected auto, yes, or no",
+                   arg[iarg + 1]);
+      iarg += 2;
+    } else if (strcmp(arg[iarg], "ac") == 0) {
+      if (iarg + 2 > narg) error->all(FLERR, "Illegal pair_style uma command");
+      const int parsed = uma_ac_from_string(arg[iarg + 1]);
+      if (parsed == AC_OFF && strcmp(arg[iarg + 1], "off") != 0 &&
+          strcmp(arg[iarg + 1], "0") != 0)
+        error->all(FLERR, "Illegal pair_style uma ac {}; expected off, chunk, block, or full",
+                   arg[iarg + 1]);
+      ac_mode_ = parsed;
+      iarg += 2;
+    } else if (strcmp(arg[iarg], "decomp") == 0) {
+      if (iarg + 2 > narg) error->all(FLERR, "Illegal pair_style uma command");
+      if (strcmp(arg[iarg + 1], "graph") == 0)
+        dd_active_ = false;
+      else if (strcmp(arg[iarg + 1], "spatial") == 0)
+        dd_active_ = true;
+      else
+        error->all(FLERR, "Illegal pair_style uma decomp {}; expected graph or spatial",
+                   arg[iarg + 1]);
+      iarg += 2;
+    } else if (strcmp(arg[iarg], "neigh") == 0) {
+      if (iarg + 2 > narg) error->all(FLERR, "Illegal pair_style uma command");
+      if (strcmp(arg[iarg + 1], "lammps") == 0)
+        engine_build_graph_ = false;
+      else if (strcmp(arg[iarg + 1], "engine") == 0)
+        engine_build_graph_ = true;
+      else
+        error->all(FLERR, "Illegal pair_style uma neigh {}; expected lammps or engine",
+                   arg[iarg + 1]);
+      iarg += 2;
     } else if (strcmp(arg[iarg], "double") == 0) {
       precision = PRECISION_DOUBLE;
       iarg += 1;
@@ -530,6 +586,22 @@ void PairUMA::settings(int narg, char **arg)
       error->all(FLERR, "Illegal pair_style uma command");
     }
   }
+
+  apply_runtime_config();
+}
+
+/* ---------------------------------------------------------------------- */
+
+void PairUMA::apply_runtime_config()
+{
+  want_virial_flag_ = (virial_mode_ == VIRIAL_YES);
+  uma::runtime_set("UMA_AC", uma_ac_name(ac_mode_));
+  uma::runtime_set("UMA_DD", dd_active_ ? "1" : "0");
+  uma::runtime_set("UMA_ENGINE_BUILD_GRAPH", engine_build_graph_ ? "1" : "0");
+  if (virial_mode_ == VIRIAL_AUTO)
+    uma::runtime_set("UMA_COMPUTE_VIRIAL", nullptr);
+  else
+    uma::runtime_set("UMA_COMPUTE_VIRIAL", virial_mode_ == VIRIAL_YES ? "1" : "0");
 }
 
 /* ---------------------------------------------------------------------- */
@@ -558,7 +630,7 @@ void PairUMA::coeff(int narg, char **arg)
 
 /* ---------------------------------------------------------------------- */
 
-// P0'.5 (audit rev 14 / F.12.x): collective-safe teardown of the GP-over-MPI peer.
+// Collective-safe teardown of the GP-over-MPI peer.
 // Every rank must enter the peer's comm destroy together, but an UNCONDITIONAL
 // `if (mpi_peer) MPI_Barrier(world)` deadlocks the survivors if any rank failed to
 // build its peer (null on some ranks, non-null on others). Agree across ranks via
@@ -576,7 +648,7 @@ void PairUMA::teardown_peer()
   mpi_peer.reset();
 }
 
-// A5 (audit rev 26 §G.18.6): the single-tile compute-device pick, moved verbatim
+// The single-tile compute-device pick, moved verbatim
 // out of load_predictor() into a file-local helper. Returns the torch::Device the
 // traced Predictor is constructed on; keeps the parsing/binding logic (identical
 // to the pre-split code) in one place. `me`/`screen` are threaded in so the helper
@@ -610,7 +682,7 @@ torch::Device uma_select_compute_device(int me, FILE *screen)
   return torch::Device(torch::kCPU);
 #else
   if (torch::cuda::is_available()) {
-    // M0 (multi-node): bind one GPU per MPI rank. A bare
+    // Multi-node: bind one GPU per MPI rank. A bare
     // torch::Device(torch::kCUDA) means index 0, so every rank on a node
     // would pile onto GPU 0 -- N-way oversubscription and N x the memory on
     // one card, while the other GPUs idle.
@@ -650,7 +722,7 @@ torch::Device uma_select_compute_device(int me, FILE *screen)
 }
 }  // namespace
 
-// A5 (audit rev 26 §G.18.6): the GP-over-MPI (multi-node edge-parallel) peer
+// The GP-over-MPI (multi-node edge-parallel) peer
 // construction, moved verbatim out of load_predictor(). Returns true when it
 // handled predictor construction (nprocs>1 and not DD), so the caller returns
 // early; false when the single-tile path below should run. Byte-for-byte the
@@ -666,7 +738,7 @@ bool PairUMA::init_mpi_peer()
   // Triggered by nprocs > 1. Each rank owns one GPU and evaluates 1/world of
   // the graph; NCCL (bootstrapped over MPI) does the force all-reduce. Only model
   // ACTIVATIONS are ~O(N/world); the assembled system + Allgather comm are O(N)
-  // per rank (G.4). The activation saving lets systems too big for one GPU's
+  // per rank. The activation saving lets systems too big for one GPU's
   // activation memory run across nodes (full O(N/world) is the DD path's goal).
   if (precision != PRECISION_DOUBLE)
     error->all(FLERR, "Pair style uma: multi-node requires precision double");
@@ -674,12 +746,7 @@ bool PairUMA::init_mpi_peer()
     const int mn_w = comm->nprocs;   // world SIZE (not the MPI_Comm `world`)
     const int rank = comm->me;
 
-    // GPUs/tiles per node: env override else default 4.
     gpus_per_node = 4;
-    if (const char *e = std::getenv("UMA_GPUS_PER_NODE")) {
-      const int v = atoi(e);
-      if (v >= 1) gpus_per_node = v;
-    }
     // Local rank for device binding: launcher hint else me % gpus_per_node.
     int local_rank = comm->me % gpus_per_node;
     for (const char *v : {"PMI_LOCAL_RANK", "SLURM_LOCALID",
@@ -713,7 +780,7 @@ bool PairUMA::init_mpi_peer()
       mpi_peer = uma::MpiPeerPredictor::create(
                      artifact_dir, metadata, mn_w, rank, device_index,
                      /*nccl_unique_id=*/nullptr, torch::kFloat64,
-                     /*comm_f=*/MPI_Comm_c2f(world));  // P7.1: LAMMPS world
+                     /*comm_f=*/MPI_Comm_c2f(world));  // LAMMPS world
 #else
     // NCCL id: rank 0 generates, MPI_Bcast to all, then collective create.
     const size_t id_bytes = uma::MpiPeerPredictor::nccl_unique_id_bytes();
@@ -726,7 +793,7 @@ bool PairUMA::init_mpi_peer()
       mpi_peer = uma::MpiPeerPredictor::create(
                      artifact_dir, metadata, mn_w, rank, device_index,
                      nccl_id.data(), torch::kFloat64,
-                     /*comm_f=*/MPI_Comm_c2f(world));  // P7.1: LAMMPS world
+                     /*comm_f=*/MPI_Comm_c2f(world));  // LAMMPS world
 #endif
     if (screen)
       fprintf(screen,
@@ -738,7 +805,7 @@ bool PairUMA::init_mpi_peer()
                    mn_w, artifact_dir, cutoff);
     return true;
   } catch (const LAMMPSException &) {
-    // P0'.5: a LAMMPS error thrown inside this try (e.g. error->all above) is
+    // A LAMMPS error thrown inside this try (e.g. error->all above) is
     // already the correct collective/abort path. Do NOT swallow it into
     // error->one below (that would turn a clean collective abort into a ragged
     // MPI_Abort with a misleading "Failed to init peer" message). Rethrow.
@@ -752,13 +819,13 @@ bool PairUMA::init_mpi_peer()
 void PairUMA::load_predictor()
 {
   predictor.reset();
-  teardown_peer();  // P0'.5: was an un-hardened `if(mpi_peer)MPI_Barrier` here
+  teardown_peer();  // was an un-hardened `if(mpi_peer)MPI_Barrier` here
 
-  if (init_mpi_peer()) return;  // A5: multi-node edge-parallel peer built
+  if (init_mpi_peer()) return;  // multi-node edge-parallel peer built
 
   try {
     // For devices>1 fork the GP worker before any parent CUDA init.
-    // A5: single-tile device pick is now uma_select_compute_device() (same logic).
+    // Single-tile device pick is now uma_select_compute_device() (same logic).
     torch::Device device = (num_devices <= 1)
                                ? uma_select_compute_device(comm->me, screen)
                                : torch::Device(torch::kCPU);
@@ -776,13 +843,7 @@ void PairUMA::load_predictor()
 
     const char *gp_label = "off";
     if (predictor->uses_graph_parallel()) {
-      // Default product path is C++ LibTorch MP; Python/Ray only via env opt-in.
-      const char *py = std::getenv("UMA_PYTHON_GP_WORKER");
-      const char *ray = std::getenv("UMA_ALLOW_RAY_GP");
-      if ((py && py[0] == '1') || (ray && ray[0] == '1'))
-        gp_label = "python_optin";
-      else
-        gp_label = "libtorch_vesin";
+      gp_label = "libtorch_vesin";
     }
     utils::logmesg(lmp,
                    "Pair uma: loaded artifact '{}' cutoff={:.3f} device={} precision={} "
@@ -792,7 +853,7 @@ void PairUMA::load_predictor()
                    gp_label,
                    (precision == PRECISION_DOUBLE) ? "float64" : "float32");
   } catch (const LAMMPSException &) {
-    throw;  // P0'.5: preserve LAMMPS's own collective error handling; don't rewrap
+    throw;  // preserve LAMMPS's own collective error handling; don't rewrap
   } catch (const std::exception &e) {
     error->all(FLERR, "Failed to load UMA artifact '{}': {}", artifact_dir, e.what());
   }
@@ -804,43 +865,36 @@ void PairUMA::init_style()
 {
   if (force->newton_pair) error->all(FLERR, "Pair style uma requires newton pair off");
   if (atom->tag_enable == 0) error->all(FLERR, "Pair style uma requires atom IDs");
-  mole_composition_done_ = false;  // R4: re-emit the one-time DD MoLE warning per setup
+  mole_composition_done_ = false;  // re-emit the one-time DD MoLE warning per setup
 
-  // P4.1: echo the resolved runtime config once, so a run's log records exactly
-  // which UMA_* flags were active (no more silent config). Full catalog: docs/ENV_VARS.md.
+  // Echo the resolved runtime config once.
   if (comm->me == 0) {
-    const char *ckpt = std::getenv("UMA_CHECKPOINT");
     utils::logmesg(lmp,
-                   "Pair uma config: precision={} engine_build_graph={} dd={} "
-                   "ckpt={} mn_ckpt={} allow_legacy_metadata={} checkpoint={}\n",
-                   (precision == PRECISION_DOUBLE) ? "double" : "mixed",
-                   engine_build_graph_ ? 1 : 0, dd_active_ ? 1 : 0,
-                   uma_env_bool("UMA_CKPT", false) ? 1 : 0,
-                   uma_env_bool("UMA_MN_CKPT", false) ? 1 : 0,
-                   uma_env_bool("UMA_ALLOW_LEGACY_METADATA", false) ? 1 : 0,
-                   ckpt ? ckpt : "(unset)");
+                   "Pair uma config: precision={} devices={} virial={} ac={} "
+                   "decomp={} neigh={}\n",
+                   (precision == PRECISION_DOUBLE) ? "double" : "mixed", num_devices,
+                   uma_virial_name(virial_mode_), uma_ac_name(ac_mode_),
+                   dd_active_ ? "spatial" : "graph",
+                   engine_build_graph_ ? "engine" : "lammps");
   }
 
-  // P0'.1: the single-tile virial (pos+cell gradient, step 2) is available under
+  // The single-tile virial (pos+cell gradient) is available under
   // UMA_COMPUTE_VIRIAL=1 (works on XPU via the cell-gradient path). The GP/DD paths
   // still have no virial, so a barostat there is refused.
   //
-  // E1 FIX (audit 2026-08-31): the multi-node indicator MUST be `comm->nprocs > 1`,
+  // The multi-node indicator MUST be `comm->nprocs > 1`,
   // NOT `mn_active`. init_style() runs BEFORE compute(), where mn_active is set, so
   // reading mn_active here always sees the ctor value `false` -> under mpirun -n>1
   // with UMA_COMPUTE_VIRIAL=1 the guard was skipped and NPT ran on the GP path with
-  // a ZERO pair virial (the exact P0'.1 silent-wrong-physics this guard prevents).
-  // A10 (audit rev 29 §G.25.4 crit. 1-2): with activation checkpointing now OFF
+  // a ZERO pair virial (the silent-wrong-physics this guard prevents).
+  // With activation checkpointing now OFF
   // by default, the single-tile pos+cell-gradient virial is viable out of the
   // box. So when a barostat is present on a single tile we AUTO-ENABLE the virial
   // (no need for the user to know UMA_COMPUTE_VIRIAL / UMA_CKPT=0) -- unless AC
   // was explicitly turned back on, which is incompatible with the strain grad.
   // The multi-node GP/DD paths still have no virial and still refuse a barostat.
   const bool multinode = (comm->nprocs > 1);
-  const bool ac_on = uma_env_bool("UMA_CKPT", false) ||
-                     (std::getenv("UMA_AC") != nullptr &&
-                      std::string(std::getenv("UMA_AC")) != "off" &&
-                      std::string(std::getenv("UMA_AC")) != "0");
+  const bool ac_on = (ac_mode_ != AC_OFF);
   bool barostat_present = false;
   const char *barostat_style = nullptr;
   for (const auto &ifix : modify->get_fix_list()) {
@@ -855,13 +909,15 @@ void PairUMA::init_style()
   // (mpi_peer->predict_host want_virial=true), so a barostat is supported on GP
   // single-node when AC is off. DD still has no virial. Auto-enable on GP too.
   const bool gp_virial_ok = multinode && !dd_active_ && !ac_on;
-  if (barostat_present && !dd_active_ && !want_virial_flag_ && !ac_on) {
-    // single tile OR GP, AC-off, no explicit flag -> auto-enable the virial.
+  if (barostat_present && !dd_active_ && !want_virial_flag_ && !ac_on &&
+      virial_mode_ != VIRIAL_NO) {
+    // single tile OR GP, AC-off, virial auto -> auto-enable the virial.
     want_virial_flag_ = true;
+    uma::runtime_set("UMA_COMPUTE_VIRIAL", "1");
     if (comm->me == 0)
       utils::logmesg(lmp,
           "Pair uma: barostat (fix {}) with activation checkpointing OFF -> "
-          "virial auto-enabled (pos+cell autograd{}). Set UMA_COMPUTE_VIRIAL=0 "
+          "virial auto-enabled (pos+cell autograd{}). Use 'virial no' "
           "to force it off.\n", barostat_style,
           multinode ? ", GP all-reduced across tiles" : "");
   }
@@ -873,21 +929,30 @@ void PairUMA::init_style()
                  "Pair style uma does not compute the virial on the DD path; "
                  "pressure control (fix {}) is not supported there. Use a single "
                  "tile or the GP path for NPT, or NVE/NVT.", barostat_style);
-    else
-      // AC was explicitly re-enabled: the strain grad cannot thread a recomputed
-      // chunk (single-tile) or the GP checkpoint path, so refuse with the fix.
+    else if (ac_on)
       error->all(FLERR,
                  "Pair style uma: pressure control (fix {}) needs the virial, but "
-                 "activation checkpointing is ON (UMA_AC/UMA_CKPT) which is "
-                 "incompatible with the strain gradient. Unset UMA_AC (default "
-                 "off) so the virial can be computed, or use NVE/NVT.",
+                 "activation checkpointing is ON (ac {}) which is incompatible "
+                 "with the strain gradient. Use 'ac off' (the default) so the "
+                 "virial can be computed, or use NVE/NVT.",
+                 barostat_style, uma_ac_name(ac_mode_));
+    else if (virial_mode_ == VIRIAL_NO)
+      error->all(FLERR,
+                 "Pair style uma: pressure control (fix {}) needs the virial, but "
+                 "'virial no' was set. Use 'virial auto' (the default) or "
+                 "'virial yes', or use NVE/NVT.",
+                 barostat_style);
+    else
+      error->all(FLERR,
+                 "Pair style uma: pressure control (fix {}) is not supported "
+                 "with the current uma settings.",
                  barostat_style);
   }
 
-  // A11 (audit rev 29 §G.25): pre-flight per-rank capacity check. WARN (never
+  // Pre-flight per-rank capacity check. WARN (never
   // hard-fail) if this run is likely to OOM, and NAME the flag that fixes it, so
   // the failure is legible instead of a mid-run device abort. Especially matters
-  // once activation checkpointing defaults OFF (A10): the default capacity drops.
+  // once activation checkpointing defaults OFF: the default capacity drops.
   preflight_memory_check();
 
   // Full neighbor list; we CONSUME it (convert to FairChem edges) instead of
@@ -898,18 +963,18 @@ void PairUMA::init_style()
     // DD needs EVERY owned+ghost node to be a center (see build_dd_graph), so
     // request a full list that also lists ghost atoms as centers (REQ_GHOST).
     neighbor->add_request(this, NeighConst::REQ_FULL | NeighConst::REQ_GHOST);
-    init_style_dd();   // comm buffer sizing (H1) + shell depth (H4) + flags (H6)
+    init_style_dd();   // comm buffer sizing + shell depth + flags
   } else {
     neighbor->add_request(this, NeighConst::REQ_FULL);
   }
 }
 
 /* ----------------------------------------------------------------------
-   DD-specific init_style tail (H1/H4/H6, audit PART H). Sizes the halo
-   forward/reverse comm buffers (incl. comm_reverse_off for newton-off, H1),
-   validates the ghost shell is deep enough for the artifact's halo depth (H4),
-   and agrees the collective-affecting DD flags across ranks (H6). Split out of
-   init_style() to keep it under the A5 method-size ratchet.
+   DD-specific init_style tail. Sizes the halo
+   forward/reverse comm buffers (incl. comm_reverse_off for newton-off),
+   validates the ghost shell is deep enough for the artifact's halo depth,
+   and agrees the collective-affecting DD flags across ranks. Split out of
+   init_style() to keep the method size manageable.
 ------------------------------------------------------------------------- */
 void PairUMA::init_style_dd()
 {
@@ -925,10 +990,10 @@ void PairUMA::init_style_dd()
                "Pair style uma: UMA_DD requires a k=4 DD artifact with "
                "dd_halo_width in metadata (export with UMA_DD_HALO=1)");
   comm_forward = w;
-  // A2/S2: the same reverse buffer also carries the [nall,3] ghost-force
+  // The same reverse buffer also carries the [nall,3] ghost-force
   // reverse_comm at the end of run_compute_dd, so it must be at least 3 wide.
   comm_reverse = (w > 3) ? w : 3;
-  // H1 FIX (audit PART H / rev 31): DD requires `newton off`, and Comm::init()
+  // DD requires `newton off`, and Comm::init()
   // does `if (force->newton == 0) maxreverse = 0;` then
   // `maxreverse = MAX(maxreverse, comm_reverse_off)` -- so a newton-off pair
   // style that sets only comm_reverse gets reverse buffers sized to 0 and the
@@ -939,12 +1004,12 @@ void PairUMA::init_style_dd()
   // comm_reverse_off so maxreverse survives the newton-off wipe.
   comm_reverse_off = comm_reverse;
 
-  // H4/H-11 FIX (audit PART H / rev 32): validate the ghost shell is deep enough.
+  // Validate the ghost shell is deep enough.
   // The shipped per-layer k=4 scheme refreshes ghost FEATURES every block so a
   // ONE-layer (1*cutoff) shell suffices; a k=1 artifact needs the full
   // num_layers*cutoff shell (README's `comm_modify cutoff 24`). If comm_modify
   // cutoff is too small, rim ghosts silently lose neighbours -> wrong forces with
-  // no diagnostic (P0'.6). num_layers/dd_k now come from metadata (H-11a).
+  // no diagnostic. num_layers/dd_k now come from metadata.
   const auto &md = predictor->metadata();
   const int nlayers = md.num_layers;
   const int kdepth = md.dd_k;
@@ -952,7 +1017,7 @@ void PairUMA::init_style_dd()
       (kdepth > 0 && kdepth >= nlayers) ? cutoff
                                         : (nlayers > 0 ? nlayers * cutoff : cutoff);
   const double have_shell = comm->cutghostuser;   // 0 => user set nothing
-  // H-14 FIX (audit §H.14.5): when comm_modify cutoff is UNSET (cutghostuser==0),
+  // When comm_modify cutoff is UNSET (cutghostuser==0),
   // LAMMPS uses MAX(cutghostuser, cutneighmax) = cutoff + skin, NOT 0. The old
   // `have_shell > 0.0 && ...` test skipped the check in that case, so an unset
   // shell that is actually too shallow (the k=1 path in README) slipped through
@@ -963,7 +1028,7 @@ void PairUMA::init_style_dd()
   if (nlayers <= 0) {
     if (comm->me == 0)
       utils::logmesg(lmp,
-          "Pair uma DD [H4]: artifact has no num_layers/dd_k in metadata; cannot "
+          "Pair uma DD: artifact has no num_layers/dd_k in metadata; cannot "
           "verify the ghost shell depth. Re-export with the current exporter, or "
           "ensure comm_modify cutoff >= num_layers*cutoff.\n");
   } else if (eff_shell + 1e-9 < req_shell) {
@@ -982,32 +1047,31 @@ void PairUMA::init_style_dd()
         have_shell > 0.0 ? "set" : "unset->cutoff+skin");
   }
 
-  dd_flag_agreement();   // H6/H-11: all ranks agree on DD collective-affecting flags
+  dd_flag_agreement();   // all ranks agree on DD collective-affecting flags
 
   if (comm->me == 0 && screen)
     fprintf(screen, "uma DD: halo comm width = %d doubles/atom\n", w);
 }
 
 /* ----------------------------------------------------------------------
-   A11 (audit rev 29 §G.25): pre-flight per-rank memory estimate. Purely a
+   Pre-flight per-rank memory estimate. Purely a
    warning — it must NEVER change numerics or abort a run (a wrong estimate must
-   not block a job that would actually fit). Calibrated to the MEASURED ceilings
-   in REPORT_2path_nvt_comparison.md §2a/§3:
+   not block a job that would actually fit). Calibrated to measured ceilings:
      - AC-on  (checkpointing): ~38 x 8 x N^3 fits per 12 tiles at N=38 (438,976
        atoms / 12 ~= 36,600 atoms/tile) for a single point; NVT is a bit tighter.
      - AC-off (retain activations): far tighter (opt4 OOMs at 12-tile N>=36, and
        fully AC-off is tighter still) -- empirically ~1/3 the AC-on capacity.
    These are order-of-magnitude guards, deliberately conservative, and only
-   printed on rank 0. When AC is OFF (A10 default) the ceiling used is the tight
+   printed on rank 0. When AC is OFF (the default) the ceiling used is the tight
    one and the message names UMA_AC=chunk (the flag that restores capacity).
 ------------------------------------------------------------------------- */
 void PairUMA::preflight_memory_check()
 {
   if (comm->me != 0) return;                 // one warning, from rank 0
 
-  // H-12 FIX (audit rev 32 §H.10.3): this used to `return` for dd_active_, so it
-  // did NOT fire for the exact case A11 exists for -- the 8803000 DD run that
-  // OOMed under the A10 AC-off default. DD evaluates the single-tile model per
+  // This used to `return` for dd_active_, so it
+  // did NOT fire for the DD run that
+  // OOMed under the AC-off default. DD evaluates the single-tile model per
   // rank over owned+ghost atoms, so its per-rank load is `nall` (not global/tiles)
   // and the same AC-off capacity ceiling applies.
   double per_rank = 0.0;
@@ -1024,13 +1088,8 @@ void PairUMA::preflight_memory_check()
     what = "atoms/tile";
   }
 
-  // A10-consistent AC resolution: activation checkpointing now defaults OFF; it
-  // is ON only when the user opts in via UMA_AC (chunk/block/full) or UMA_CKPT=1.
-  // (Legacy UMA_NO_RECOMPUTE forces retain = AC-off, so it counts as off too.)
-  const char *ac_env = std::getenv("UMA_AC");
-  const bool ac_on = uma_env_bool("UMA_CKPT", false) ||
-                     (ac_env != nullptr && std::string(ac_env) != "off" &&
-                      std::string(ac_env) != "0" && std::string(ac_env) != "");
+  // AC resolution: activation checkpointing defaults OFF; opt in with ac chunk|block|full.
+  const bool ac_on = (ac_mode_ != AC_OFF);
   const bool ac_off = !ac_on;
   // Measured single-point ceilings (atoms/tile), conservative:
   const double ceil_ac_on = 36000.0;         // ~N=38/12 tiles
@@ -1045,7 +1104,7 @@ void PairUMA::preflight_memory_check()
         per_rank, what,
         ac_off ? "activation-checkpointing-OFF" : "activation-checkpointing-ON",
         ceiling,
-        ac_off ? "enable activation checkpointing (UMA_AC=chunk / UMA_CKPT=1), "
+        ac_off ? "enable activation checkpointing (ac chunk), "
                  "or add more tiles"
                : "add more tiles, or reduce system size");
   }
@@ -1067,7 +1126,7 @@ int64_t PairUMA::build_ext_graph(int nlocal)
   if (domain->triclinic)
     error->all(FLERR,
                "Pair style uma: LAMMPS-neighbor-list path requires an "
-               "orthorhombic box (triclinic==0); set UMA_ENGINE_BUILD_GRAPH=1 "
+               "orthorhombic box (triclinic==0); use 'neigh engine' "
                "to use the engine's own graph for triclinic cells");
 
   double **x = atom->x;
@@ -1187,7 +1246,7 @@ int64_t PairUMA::build_ext_graph(int nlocal)
    directly: no integer-image recovery, no cell offsets, and triclinic works
    without the orthorhombic restriction of build_ext_graph.
 
-   Edge padding (P2.1): each rank pads its edge list to a fixed UMA_DD_EDGE_CAP
+   Edge padding: each rank pads its edge list to a fixed UMA_DD_EDGE_CAP
    (multiple of EDGE_AC_CHUNK the artifact was traced at) with dummy self-loops on
    an appended far-away node, so the traced chunk count matches on every rank.
 ------------------------------------------------------------------------- */
@@ -1252,7 +1311,7 @@ void PairUMA::run_compute_dd(int eflag, int vflag)
   // these callbacks. Re-install every step: ghost layout changes on rebuild.
   install_halo_callbacks();
 
-  // --- edge padding (P2.1): fix the traced chunk count across ranks/steps -----
+  // --- edge padding: fix the traced chunk count across ranks/steps -----
   // The traced artifact bakes num_chunks = ceil(E / EDGE_AC_CHUNK) at export.
   // Per-rank E varies (subdomain volume, atom drift), so each rank pads its edge
   // list up to a FIXED capacity UMA_DD_EDGE_CAP (a multiple of EDGE_AC_CHUNK the
@@ -1260,26 +1319,26 @@ void PairUMA::run_compute_dd(int eflag, int vflag)
   // cutoff; padded edges are dummy->dummy self-loops whose edge_distance >> cutoff
   // -> radial envelope = 0 -> zero message, zero contribution to real nodes and
   // zero force on real atoms. n_nodes passed to the engine is nall+1.
-  const int64_t edge_cap = resolve_dd_edge_cap();   // H2: validated + metadata-checked
+  const int64_t edge_cap = resolve_dd_edge_cap();   // validated + metadata-checked
 
   int dummy = 0, pad_nbr = 0;
-  const int nnodes = setup_dd_pad_nodes(nall, dummy, pad_nbr);  // A5/H5 pad nodes
+  const int nnodes = setup_dd_pad_nodes(nall, dummy, pad_nbr);  // pad nodes
 
-  const bool dd_dbg = (std::getenv("UMA_DD_DEBUG") != nullptr);
+  const bool dd_dbg = (uma::runtime_get("UMA_DD_DEBUG") != nullptr);
   if (dd_dbg && screen)
     fprintf(screen, "uma DD[%d]: nlocal=%d nghost=%d nall=%d nnodes=%d\n",
             comm->me, nlocal, nghost, nall, nnodes);
 
   // Build the owned+ghost edge graph (row0=neighbor, row1=center; every node a
   // center for k=4). Then pad to edge_cap with dummy self-loops.
-  dd_dropped_edges_ = 0;                    // C5b: reset per build
+  dd_dropped_edges_ = 0;                    // reset per build
   int64_t E = build_dd_graph(nall);
   if (dd_dbg && screen)
     fprintf(screen, "uma DD[%d]: build_dd_graph E=%lld (cap=%lld)\n",
             comm->me, (long long) E, (long long) edge_cap);
-  // C5b (audit §H.18.2): dropped j>=nall neighbours are real interactions
+  // Dropped j>=nall neighbours are real interactions
   // discarded. Report a global count so it is never silent; a nonzero value is a
-  // correctness concern to be justified or fixed (D8b).
+  // correctness concern to be justified or fixed.
   if (dd_dropped_edges_ > 0) {
     long long dropped_all = 0, loc = dd_dropped_edges_;
     MPI_Allreduce(&loc, &dropped_all, 1, MPI_LONG_LONG, MPI_SUM, world);
@@ -1287,10 +1346,10 @@ void PairUMA::run_compute_dd(int eflag, int vflag)
       error->warning(FLERR,
                      "Pair style uma (DD): dropped {} neighbour edge(s) with "
                      "j>=nall (ghost-of-ghost/extended region) -- real "
-                     "interactions discarded (C5b). Deepen comm_modify cutoff or "
+                     "interactions discarded. Deepen comm_modify cutoff or "
                      "investigate if this count is large.", dropped_all);
   }
-  if (edge_cap > 0) E = pad_dd_edges(E, edge_cap, dummy, pad_nbr);  // A5/H5 padding
+  if (edge_cap > 0) E = pad_dd_edges(E, edge_cap, dummy, pad_nbr);  // padding
 
   if (dd_dbg && screen)
     fprintf(screen, "uma DD[%d]: padded E=%lld; calling predict_host_extgraph_dd\n",
@@ -1305,7 +1364,7 @@ void PairUMA::run_compute_dd(int eflag, int vflag)
       dd_edge_index_.data(), dd_cell_offsets_.data(),
       dd_energy_.data(), dd_force_.data());
 
-  // A2/S2 FIX (audit rev 26 §G.18.6): ghost force rows carry real cross-rank
+  // Ghost force rows carry real cross-rank
   // contributions and must be reverse-comm'd onto their owners before use.
   // See reduce_dd_ghost_forces() for the full derivation of the cos=0.644 bug.
   reduce_dd_ghost_forces(nlocal, nall, f);
@@ -1321,7 +1380,7 @@ void PairUMA::run_compute_dd(int eflag, int vflag)
 }
 
 /* ----------------------------------------------------------------------
-   A2/S2 FIX (audit rev 26 §G.18.6) — THE DD FORCE BUG (cos = 0.644).
+   DD force assembly: ghost rows must be reverse-communicated (cos = 0.644).
 
    The old code kept force rows [0,nlocal) and DISCARDED rows [nlocal,nall), on
    the premise (stated in a comment) that "the halo-exchange BACKWARD already
@@ -1374,20 +1433,20 @@ void PairUMA::reduce_dd_ghost_forces(int nlocal, int nall, double **f)
 }
 
 /* ----------------------------------------------------------------------
-   A5 (audit rev 26 §G.18.6): P2.1 edge-padding, extracted verbatim from
+   Edge padding, extracted from
    run_compute_dd(). Pads dd_edge_index_ (row-major [2,E]) and dd_cell_offsets_
    up to edge_cap with inert atom0->dummy edges and returns the padded count.
    Identical arithmetic to the pre-split inline block.
 ------------------------------------------------------------------------- */
 /* ----------------------------------------------------------------------
-   H2 (audit PART H / rev 31): resolve + validate UMA_DD_EDGE_CAP. A bare atoll
+   Resolve + validate UMA_DD_EDGE_CAP. A bare atoll
    turned garbage into 0 -> padding silently skipped -> traced chunk-count
    mismatch -> crash at step 1. Parse with strtoll, reject malformed/negative,
    and (when the artifact records edge_pad_cap) require the env to MATCH it since
    the chunk count is baked at that cap. Returns the resolved cap (0 = no pad).
 ------------------------------------------------------------------------- */
 /* ----------------------------------------------------------------------
-   H6/H-11 (audit PART H / rev 32): DD flag agreement, mirroring the GP path's
+   DD flag agreement, mirroring the GP path's
    exemplary flag-agreement Allreduce (mpi_peer_predictor.cpp). The DD
    collective-affecting flags -- UMA_DD_NO_HALO and UMA_DD_HALO_TEST (they change
    how many comm->reverse_comm/forward_comm calls a rank issues) and
@@ -1400,10 +1459,7 @@ void PairUMA::reduce_dd_ghost_forces(int nlocal, int nall, double **f)
 void PairUMA::dd_flag_agreement()
 {
   if (comm->nprocs <= 1) return;             // single rank: nothing to agree on
-  auto flag = [](const char *n) -> int {
-    const char *e = std::getenv(n);
-    return (e && e[0] == '1' && e[1] == '\0') ? 1 : 0;
-  };
+  auto flag = [](const char *n) -> int { return uma::runtime_flag_1(n) ? 1 : 0; };
   // [no_halo, halo_test, edge_cap]. edge_cap resolved (env or metadata) so a
   // mismatch in the *effective* cap (not just the env) is caught.
   long long local[3] = {flag("UMA_DD_NO_HALO"), flag("UMA_DD_HALO_TEST"),
@@ -1424,7 +1480,7 @@ void PairUMA::dd_flag_agreement()
 int64_t PairUMA::resolve_dd_edge_cap()
 {
   int64_t edge_cap = 0;
-  if (const char *e = std::getenv("UMA_DD_EDGE_CAP")) {
+  if (const char *e = uma::runtime_get("UMA_DD_EDGE_CAP")) {
     char *end = nullptr;
     const long long v = std::strtoll(e, &end, 10);
     if (end == e || *end != '\0' || v < 0)
@@ -1448,7 +1504,7 @@ int64_t PairUMA::resolve_dd_edge_cap()
 }
 
 /* ----------------------------------------------------------------------
-   H5 (audit PART H / rev 31): allocate the dummy pad center (+ a far pad neighbour
+   Allocate the dummy pad center (+ a far pad neighbour
    when the rank has NO real atoms) and fill dd_pos_/dd_z_ for them. Returns the
    total node count (nnodes). Pad edges are neighbour=pad_nbr -> center=dummy, both
    far from everything so edge_distance >> cutoff (inert). On a zero-atom rank the
@@ -1480,7 +1536,7 @@ int PairUMA::setup_dd_pad_nodes(int nall, int &dummy, int &pad_nbr)
 
 int64_t PairUMA::pad_dd_edges(int64_t E, int64_t edge_cap, int dummy, int pad_nbr)
 {
-  // H11 FIX (audit PART H / rev 31): use error->all, not error->one. A single
+  // Use error->all, not error->one. A single
   // rank exceeding the cap with error->one leaves the others running -> ragged
   // MPI_Abort. Whether the cap is exceeded is effectively global (all ranks share
   // edge_cap and similar density), so a collective abort is the right behaviour,
@@ -1499,13 +1555,13 @@ int64_t PairUMA::pad_dd_edges(int64_t E, int64_t edge_cap, int dummy, int pad_nb
     ei[edge_cap + k] = dd_edge_index_[old + k];      // row1 real
   }
   // Padded edges MUST be inert: neighbor=pad_nbr (a real node, atom 0, when the
-  // rank has atoms; a distinct FAR node when nall==0 -- H5), center=dummy.
+  // rank has atoms; a distinct FAR node when nall==0), center=dummy.
   // The dummy sits at (far,far,far), so edge_distance = |pos[dummy]-pos[pad_nbr]|
   // >> cutoff -> radial envelope = 0 -> zero message. Center is the dummy, whose
   // energy/force are discarded (excluded from owned sum). A dummy->dummy
   // SELF-LOOP would have edge_distance = 0 (NOT > cutoff): r=0 poisons the edge
   // basis (SO2/envelope) and corrupts the whole batch -- that was the bug (and,
-  // on a zero-atom rank, pad_nbr==0==dummy would re-create it: H5).
+  // on a zero-atom rank, pad_nbr==0==dummy would re-create it).
   for (int64_t k = old; k < edge_cap; k++) {
     ei[k] = pad_nbr;                                 // row0 = neighbor (real/far)
     ei[edge_cap + k] = dummy;                        // row1 = center = dummy (far)
@@ -1569,7 +1625,7 @@ int64_t PairUMA::build_dd_graph(int nall)
     const double xi = x[i][0], yi = x[i][1], zi = x[i][2];
     for (int jj = 0; jj < jnum; jj++) {
       int j = jlist[jj] & NEIGHMASK;
-      // C5b (audit §H.18.2): a REQ_GHOST full list can list neighbors outside
+      // A REQ_GHOST full list can list neighbors outside
       // [0,nall) (ghost-of-ghost / extended region). Dropping them silently is a
       // correctness bug (real interactions discarded). They are rare (only for
       // centers within skin of the ghost-region edge) but must be COUNTED so a
@@ -1612,7 +1668,7 @@ int64_t PairUMA::build_dd_graph(int nall)
 ------------------------------------------------------------------------- */
 void PairUMA::mole_composition_allreduce()
 {
-  // R4 / P0'.2(b) (audit rev 11 / G13): this diagnostic's result is DISCARDED
+  // This diagnostic's result is DISCARDED
   // (feeding the global composition into the traced MoLE mean is a deferred Phase-B
   // exact fix; Phase A uses the homogeneous-composition approximation). It was
   // running a 119-element MPI_Allreduce EVERY DD step and throwing the result away.
@@ -1633,7 +1689,7 @@ void PairUMA::mole_composition_allreduce()
   MPI_Allreduce(local_counts.data(), global_counts.data(), maxz + 1,
                 MPI_LONG, MPI_SUM, world);
 
-  // (i) One-time approximation warning (P0'.2(b)): DD evaluates the traced MoLE
+  // (i) One-time approximation warning: DD evaluates the traced MoLE
   // expert mixture on each rank's LOCAL owned+ghost composition, not the exact
   // global composition, so multi-species DD energies carry a small approximation.
   int nspecies = 0;
@@ -1644,7 +1700,7 @@ void PairUMA::mole_composition_allreduce()
                    "composition (homogeneous approximation); multi-species DD "
                    "energies are approximate. Single-tile/GP are exact.");
 
-  static const bool dd_debug = (std::getenv("UMA_DD_DEBUG") != nullptr);
+  static const bool dd_debug = (uma::runtime_get("UMA_DD_DEBUG") != nullptr);
   if (dd_debug && screen && comm->me == 0) {
     long total = 0;
     for (long c : global_counts) total += c;
@@ -1711,10 +1767,10 @@ void PairUMA::install_halo_callbacks()
   // copies), forward_comm, then check EVERY ghost row == tag[its owner]. Then
   // set owned=1, ghost=1, reverse_comm, and check owned row == 1 + (#ghost copies
   // of that atom). Pinpoints pack/unpack/index bugs without the model.
-  // E2 (audit 2026-08-31): install_halo_callbacks() is re-run every DD step; read
+  // install_halo_callbacks() is re-run every DD step; read
   // the debug flag ONCE (static) so the common (unset) case is a cheap branch, not
-  // a per-step getenv. The self-test aborts (error->all) after one run when set.
-  static const bool run_halo_test = (std::getenv("UMA_DD_HALO_TEST") != nullptr);
+  // a per-step flag. The self-test aborts (error->all) after one run when set.
+  static const bool run_halo_test = uma::runtime_flag_1("UMA_DD_HALO_TEST");
   if (run_halo_test) {
     const int na = atom->nlocal + atom->nghost;
     const int pn = static_cast<int>(comm_forward);

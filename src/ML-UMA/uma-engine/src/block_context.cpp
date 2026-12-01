@@ -1,4 +1,5 @@
 #include "uma/block_context.h"
+#include "uma/runtime_config.h"
 
 #include <cstdlib>
 #include <fstream>
@@ -10,7 +11,7 @@
 #include <torch/script.h>
 #include <torch/torch.h>
 
-#include <nlohmann/json.hpp>  // P4'.2: real JSON parser (replaces substring scan)
+#include "json.h"
 
 namespace uma {
 
@@ -33,13 +34,13 @@ namespace {
 //   UMA_NO_RECOMPUTE_EDEG=1   -> edge_degree prologue only
 // Each is evaluated once and cached.
 bool env_flag_1(const char* name) {
-  const char* e = std::getenv(name);
+  const char* e = uma::runtime_get(name);
   return e != nullptr && e[0] == '1' && e[1] == '\0';
 }
 
-// A10 (audit rev 29 §G.25 — owner directive): activation checkpointing defaults
-// OFF. Recompute is now OPT-IN via a single UMA_AC master, so an unflagged run
-// gets the plain, fully-differentiable path (NPT/virial works) at lower capacity.
+// Activation checkpointing defaults OFF. Recompute is opt-in via UMA_AC, so
+// an unflagged run gets the fully-differentiable path (NPT/virial works) at
+// lower capacity.
 //
 //   UMA_AC unset | "off" | "0"  -> NO recompute anywhere (default): every op
 //                                   retains its activations. Fully differentiable,
@@ -56,14 +57,14 @@ bool env_flag_1(const char* name) {
 enum class AcLevel { kOff, kChunk, kBlock, kFull };
 AcLevel ac_level() {
   static const AcLevel v = [] {
-    const char* e = std::getenv("UMA_AC");
-    if (e == nullptr) return AcLevel::kOff;              // ← DEFAULT OFF (A10)
+    const char* e = uma::runtime_get("UMA_AC");
+    if (e == nullptr) return AcLevel::kOff;
     const std::string s(e);
     if (s == "off" || s == "0" || s.empty()) return AcLevel::kOff;
     if (s == "chunk") return AcLevel::kChunk;
     if (s == "block") return AcLevel::kBlock;
     if (s == "full" || s == "1") return AcLevel::kFull;
-    return AcLevel::kOff;  // unknown -> off (safe/default; documented in ENV_VARS)
+    return AcLevel::kOff;  // unknown -> off (safe/default)
   }();
   return v;
 }
@@ -107,7 +108,7 @@ bool no_recompute_edeg() {
 // Numerically identical either way (retain vs recompute = same gradient).
 int chunk_retain_k() {
   static const int v = [] {
-    const char* e = std::getenv("UMA_CHUNK_RETAIN_K");
+    const char* e = uma::runtime_get("UMA_CHUNK_RETAIN_K");
     if (e == nullptr) return 0;
     try { return std::max(0, std::stoi(e)); } catch (...) { return 0; }
   }();
@@ -368,7 +369,7 @@ int read_optional_metadata_int(const std::string& artifact_dir,
   std::string text((std::istreambuf_iterator<char>(in)),
                    std::istreambuf_iterator<char>());
   try {
-    auto j = nlohmann::json::parse(text);
+    auto j = LAMMPS_NS::json::parse(text);
     auto it = j.find(key);
     if (it != j.end() && it->is_number_integer()) return it->get<int>();
   } catch (const std::exception&) {

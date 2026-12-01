@@ -8,16 +8,14 @@ LAMMPS module global members:
    result of :py:func:`lammps.version`.
 """
 
-from .constants import *                # lgtm [py/polluting-import]
-from .core import *                     # lgtm [py/polluting-import]
-from .data import *                     # lgtm [py/polluting-import]
-from .pylammps import *                 # lgtm [py/polluting-import]
+from .constants import *
+from .core import *
+from .data import *
 
 # convert installed module string version to numeric version
 def get_version_number():
   """Extract LAMMPS version string and convert to number"""
   # pylint: disable=C0415
-  import time
   from os import path
   from sys import version_info
 
@@ -48,8 +46,10 @@ def get_version_number():
   if not vstring:
     return 0
 
-  t = time.strptime(vstring, "%Y.%m.%d")
-  return t.tm_year*10000 + t.tm_mon*100 + t.tm_mday
+  # the day is incremented by one for development and maintenance versions (see setup.py),
+  # so the version string is not always a valid date and must not be parsed as one
+  year, month, day = (int(num) for num in vstring.split('.')[:3])
+  return year*10000 + month*100 + day
 
 __version__ = get_version_number()
 

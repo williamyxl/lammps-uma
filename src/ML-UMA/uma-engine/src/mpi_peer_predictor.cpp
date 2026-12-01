@@ -28,12 +28,13 @@
 #include "uma/xccl_peer.h"
 #include "uma/vesin_nl.h"
 #include "uma/neighbor_list.h"
+#include "uma/runtime_config.h"
 
 #include <unistd.h>
 
 namespace uma {
 
-namespace kp = kokkos_peer;
+namespace kp = uma_peer;
 
 // ---------------------------------------------------------------------------
 // Activation checkpointing for the traced shard module uses the SHARED
@@ -47,7 +48,7 @@ namespace {
 bool mn_checkpoint_enabled() {
   // Default ON for the multi-node path: large systems (the reason to go
   // multi-node) OOM without it, and it is bit-exact. UMA_MN_CKPT=0 disables.
-  const char* e = std::getenv("UMA_MN_CKPT");
+  const char* e = uma::runtime_get("UMA_MN_CKPT");
   if (e == nullptr) return true;
   return !(e[0] == '0' && e[1] == '\0');
 }
@@ -161,7 +162,7 @@ std::unique_ptr<MpiPeerPredictor> MpiPeerPredictor::create(
   PeerContext::instance().reset_shared(self->impl_->slot);
   PeerContext::set_thread_rank(rank);
   self->impl_->slot->init_xccl_external(rank, world, /*unused*/ nullptr,
-                                        device_index, comm_f);  // P7.1
+                                        device_index, comm_f);
 #else
   // Private per-rank Shm (NCCL transport). Not shared across processes: NCCL
   // itself carries the cross-rank traffic; the Shm only records world/transport
@@ -229,7 +230,7 @@ std::unique_ptr<MpiPeerPredictor> MpiPeerPredictor::create(
   } else {
     // ---- Legacy monolithic-shard fallback (no per-rank AC artifacts). ----
     // Load this rank's shard: model_mp_w{W}_n{N}_r{R}.pt (n-specific preferred).
-    if (const char* natoms_e = std::getenv("UMA_MP_NATOMS")) {
+    if (const char* natoms_e = uma::runtime_get("UMA_MP_NATOMS")) {
       if (*natoms_e) {
         const std::string nspec = artifact_dir + "/model_mp_w" +
                                   std::to_string(world) + "_n" + natoms_e +
@@ -256,22 +257,21 @@ std::unique_ptr<MpiPeerPredictor> MpiPeerPredictor::create(
   // deadlock (a hang, not an error). Agree the mode across ranks FIRST via a peer
   // all_reduce and throw a clear error on disagreement instead of hanging.
   {
-    // A4 (audit rev 23 / G.3): fold the THREE other collective-affecting flags into
-    // the same cross-rank agreement, so a per-rank mismatch (a stale `export` in one
-    // shell, a per-rank launcher) aborts cleanly here instead of hanging or, worse,
-    // computing a different gradient on one rank with no diagnostic:
+    // Fold the other collective-affecting flags into the same cross-rank
+    // agreement, so a per-rank mismatch aborts cleanly here instead of hanging
+    // or computing a different gradient on one rank with no diagnostic:
     //   UMA_ALLREDUCE_WITH_GRAD_BWD (default ON) -> gradient definition
     //   UMA_SKIP_PRE_BWD_BARRIER              -> lockstep entry to mid-bwd collectives
     //   UMA_CHUNK_RETAIN_K (int)              -> backward graph shape
     // Reuses the P0.2 local_mode/all_reduce(SUM) pattern.
-    const char* ar = std::getenv("UMA_ALLREDUCE_WITH_GRAD_BWD");
+    const char* ar = uma::runtime_get("UMA_ALLREDUCE_WITH_GRAD_BWD");
     const bool ar_bwd = !(ar && std::string(ar) == "0");           // default ON
-    const char* sb = std::getenv("UMA_SKIP_PRE_BWD_BARRIER");
+    const char* sb = uma::runtime_get("UMA_SKIP_PRE_BWD_BARRIER");
     const bool skip_bar = (sb && sb[0] == '1' && sb[1] == '\0');
     // Read UMA_CHUNK_RETAIN_K inline (same parse as block_context.cpp::chunk_retain_k)
     // to avoid a header-linkage dependency on that anon-namespace-adjacent helper.
     int retain_k = 0;
-    if (const char* rk = std::getenv("UMA_CHUNK_RETAIN_K")) {
+    if (const char* rk = uma::runtime_get("UMA_CHUNK_RETAIN_K")) {
       try { retain_k = std::max(0, std::stoi(rk)); } catch (...) { retain_k = 0; }
     }
     const int local_mode = (self->impl_->ac_active ? 1 : 0) |
@@ -334,7 +334,7 @@ Prediction MpiPeerPredictor::predict_host_body(int n, const double* pos_xyz,
   const auto dev = I.device;
   const auto dtype = compute_dtype_;
   using clk = std::chrono::steady_clock;
-  const bool perf = [] { const char* e = std::getenv("UMA_MP_PERF"); return e && e[0] == '1'; }();
+  const bool perf = [] { const char* e = uma::runtime_get("UMA_MP_PERF"); return e && e[0] == '1'; }();
   auto t0 = clk::now();
 
   auto pos = torch::from_blob(const_cast<double*>(pos_xyz), {n, 3}, torch::kFloat64)
@@ -530,7 +530,7 @@ Prediction MpiPeerPredictor::predict_host_body(int n, const double* pos_xyz,
   // Deterministic collective ordering: every rank must enter the backward's
   // mid-graph uma_peer NCCL calls in lockstep (matches the worker's pre-bwd
   // barrier). Skippable via UMA_SKIP_PRE_BWD_BARRIER=1 for perf experiments.
-  const char* skip_bar = std::getenv("UMA_SKIP_PRE_BWD_BARRIER");
+  const char* skip_bar = uma::runtime_get("UMA_SKIP_PRE_BWD_BARRIER");
   if (!(skip_bar && skip_bar[0] == '1'))
     PeerContext::instance().slot().barrier(rank_);
   std::vector<torch::Tensor> grad_inputs = {pos_grad};
@@ -546,12 +546,12 @@ Prediction MpiPeerPredictor::predict_host_body(int n, const double* pos_xyz,
   double ag_ms = 0, ag_bytes = 0, ar_ms = 0, ar_bytes = 0;
   int ag_n = 0, ar_n = 0;
   if (perf)
-    ::uma::kokkos_peer::peer_perf_read_reset(ag_ms, ag_n, ag_bytes, ar_ms, ar_n,
+    ::uma::uma_peer::peer_perf_read_reset(ag_ms, ag_n, ag_bytes, ar_ms, ar_n,
                                             ar_bytes);
   // UMA_PEER_SPLIT=1: rank-wait / local-drain split of the same in-graph calls.
   double ag_wait = 0, ag_drain = 0, ar_wait = 0, ar_drain = 0;
   if (perf)
-    ::uma::kokkos_peer::peer_split_read_reset(ag_wait, ag_drain, ar_wait,
+    ::uma::uma_peer::peer_split_read_reset(ag_wait, ag_drain, ar_wait,
                                               ar_drain);
 
   // Sum force shards across all W GPUs (NCCL).
@@ -618,10 +618,10 @@ Prediction MpiPeerPredictor::predict_host_body(int n, const double* pos_xyz,
     // starts clean. Their time is already in ms_force_ar / ms_virial.
     double dump_ag = 0, dump_bytes = 0, dump_ar = 0, dump_ar_bytes = 0;
     int dump_agn = 0, dump_arn = 0;
-    ::uma::kokkos_peer::peer_perf_read_reset(dump_ag, dump_agn, dump_bytes,
+    ::uma::uma_peer::peer_perf_read_reset(dump_ag, dump_agn, dump_bytes,
                                              dump_ar, dump_arn, dump_ar_bytes);
     double tail_ag_wait = 0, tail_ag_drain = 0, tail_ar_wait = 0, tail_ar_drain = 0;
-    ::uma::kokkos_peer::peer_split_read_reset(tail_ag_wait, tail_ag_drain,
+    ::uma::uma_peer::peer_split_read_reset(tail_ag_wait, tail_ag_drain,
                                               tail_ar_wait, tail_ar_drain);
     const double ms_virial = want_virial ? ms(t_far, t_vir) : 0.0;
     // One writer. Concurrent cerr from every rank splices lines in the
@@ -641,7 +641,7 @@ Prediction MpiPeerPredictor::predict_host_body(int n, const double* pos_xyz,
               << " (n=" << ar_n << " GB=" << ar_bytes / 1e9 << ")";
     // Only with UMA_PEER_SPLIT=1; the default line is byte-identical to before.
     // ms_allreduce / ms_allgather above are then post-barrier collective time.
-    if (::uma::kokkos_peer::peer_split_enabled()) {
+    if (::uma::uma_peer::peer_split_enabled()) {
       std::cerr << " || ms_ar_wait=" << ar_wait << " ms_ag_wait=" << ag_wait
                 << " ms_ar_drain=" << ar_drain << " ms_ag_drain=" << ag_drain
                 << " ms_tail_ar=" << dump_ar << " (n=" << dump_arn << ")"

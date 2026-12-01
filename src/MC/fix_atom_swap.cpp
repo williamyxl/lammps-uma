@@ -28,6 +28,7 @@
 #include "error.h"
 #include "fix.h"
 #include "force.h"
+#include "graphics.h"
 #include "group.h"
 #include "improper.h"
 #include "kspace.h"
@@ -55,7 +56,7 @@ FixAtomSwap::FixAtomSwap(LAMMPS *lmp, int narg, char **arg) :
     Fix(lmp, narg, arg), region(nullptr), idregion(nullptr), type_list(nullptr), mu(nullptr),
     qtype(nullptr), mtype(nullptr), sqrt_mass_ratio(nullptr), local_swap_iatom_list(nullptr),
     local_swap_jatom_list(nullptr), local_swap_atom_list(nullptr), random_equal(nullptr),
-    random_unequal(nullptr), c_pe(nullptr)
+    random_unequal(nullptr), c_pe(nullptr), imgobjs(nullptr), imgparms(nullptr)
 {
   if (narg < 10) utils::missing_cmd_args(FLERR, "fix atom/swap", error);
 
@@ -68,6 +69,13 @@ FixAtomSwap::FixAtomSwap(LAMMPS *lmp, int narg, char **arg) :
   restart_global = 1;
   time_depend = 1;
 
+  // no visualization without an atom map
+  if (atom->map_style == Atom::MAP_NONE) {
+    vizsteps = 0;
+  } else {
+    vizsteps = 1000;
+  }
+
   // required args
 
   nevery = utils::inumeric(FLERR, arg[3], false, lmp);
@@ -75,10 +83,10 @@ FixAtomSwap::FixAtomSwap(LAMMPS *lmp, int narg, char **arg) :
   seed = utils::inumeric(FLERR, arg[5], false, lmp);
   double temperature = utils::numeric(FLERR, arg[6], false, lmp);
 
-  if (nevery <= 0) error->all(FLERR, "Illegal fix atom/swap command");
-  if (ncycles < 0) error->all(FLERR, "Illegal fix atom/swap command");
-  if (seed <= 0) error->all(FLERR, "Illegal fix atom/swap command");
-  if (temperature <= 0.0) error->all(FLERR, "Illegal fix atom/swap command");
+  if (nevery <= 0) error->all(FLERR, 3, "Illegal fix atom/swap command nevery value");
+  if (ncycles < 0) error->all(FLERR, 4, "Illegal fix atom/swap command ncycles value");
+  if (seed <= 0) error->all(FLERR, 5, "Illegal fix atom/swap command random seed");
+  if (temperature <= 0.0) error->all(FLERR, 6, "Illegal fix atom/swap command temperature value");
 
   beta = 1.0 / (force->boltz * temperature);
 
@@ -97,6 +105,7 @@ FixAtomSwap::FixAtomSwap(LAMMPS *lmp, int narg, char **arg) :
   // random number generator, not the same for all procs
 
   random_unequal = new RanPark(lmp, seed);
+  random_unequal->reset_rank(seed, comm->me);
 
   // set up reneighboring
 
@@ -132,11 +141,14 @@ FixAtomSwap::~FixAtomSwap()
   memory->destroy(qtype);
   memory->destroy(mtype);
   memory->destroy(sqrt_mass_ratio);
+  memory->destroy(local_swap_atom_list);
   memory->destroy(local_swap_iatom_list);
   memory->destroy(local_swap_jatom_list);
   delete[] idregion;
   delete random_equal;
   delete random_unequal;
+  memory->destroy(imgobjs);
+  memory->destroy(imgparms);
 }
 
 /* ----------------------------------------------------------------------
@@ -195,6 +207,19 @@ void FixAtomSwap::options(int narg, char **arg)
 
 /* ---------------------------------------------------------------------- */
 
+int FixAtomSwap::modify_param(int narg, char **arg)
+{
+  if (strcmp(arg[0],"vizsteps") == 0) {
+    if (narg < 2) utils::missing_cmd_args(FLERR, "fix_modify atom/swap", error);
+    vizsteps = utils::inumeric(FLERR, arg[1], false, lmp);
+    return 2;
+  }
+
+  return 0;
+}
+
+/* ---------------------------------------------------------------------- */
+
 int FixAtomSwap::setmask()
 {
   int mask = 0;
@@ -213,16 +238,20 @@ void FixAtomSwap::init()
 
   int *type = atom->type;
 
-  if (nswaptypes < 2) error->all(FLERR, "Must specify at least 2 types in fix atom/swap command");
+  if (nswaptypes < 2)
+    error->all(FLERR, Error::NOLASTLINE,
+               "Must specify at least 2 atom types in fix atom/swap command");
 
   if (semi_grand_flag) {
     if (nswaptypes != nmutypes)
-      error->all(FLERR, "Need nswaptypes mu values in fix atom/swap command");
+      error->all(FLERR, Error::NOLASTLINE, "Need nswaptypes mu values in fix atom/swap command");
   } else {
     if (nswaptypes != 2)
-      error->all(FLERR, "Only 2 types allowed when not using semi-grand in fix atom/swap command");
+      error->all(FLERR, Error::NOLASTLINE,
+                 "Exactly 2 atom types must be used without semi-grand keyword in fix atom/swap");
     if (nmutypes != 0)
-      error->all(FLERR, "Mu not allowed when not using semi-grand in fix atom/swap command");
+      error->all(FLERR, Error::NOLASTLINE,
+                 "Mu not allowed when not using semi-grand in fix atom/swap command");
   }
 
   // must have a pair style and not use INTEL package
@@ -241,11 +270,13 @@ void FixAtomSwap::init()
         for (int j = i + 1; j < nswaptypes; ++j) {
           int type2 = type_list[j];
           if (hybrid->nmap[type1][type1] != hybrid->nmap[type2][type2])
-            error->all(FLERR, "Pair {} substyles for atom types {} and {} are not compatible",
+            error->all(FLERR, Error::NOLASTLINE,
+                       "Pair {} substyles for atom types {} and {} are not compatible",
                        force->pair_style, type1, type2);
           for (int k = 0; k < hybrid->nmap[type1][type1]; ++k) {
             if (hybrid->map[type1][type1][k] != hybrid->map[type2][type2][k])
-              error->all(FLERR, "Pair {} substyles for atom types {} and {} are not compatible",
+              error->all(FLERR, Error::NOLASTLINE,
+                         "Pair {} substyles for atom types {} and {} are not compatible",
                          force->pair_style, type1, type2);
           }
         }
@@ -257,7 +288,8 @@ void FixAtomSwap::init()
 
   if (idregion) {
     region = domain->get_region_by_id(idregion);
-    if (!region) error->all(FLERR, "Region {} for fix setforce does not exist", idregion);
+    if (!region)
+      error->all(FLERR, Error::NOLASTLINE, "Region {} for fix atom/swap does not exist", idregion);
   }
 
   for (int iswaptype = 0; iswaptype < nswaptypes; iswaptype++)
@@ -360,23 +392,6 @@ void FixAtomSwap::init()
       for (int ktype = 1; ktype <= atom->ntypes; ktype++)
         if (cutsq[type_list[iswaptype]][ktype] != cutsq[type_list[jswaptype]][ktype])
           unequal_cutoffs = true;
-
-  // check that no swappable atoms are in atom->firstgroup
-  // swapping such an atom might not leave firstgroup atoms first
-
-  if (atom->firstgroup >= 0) {
-    int *mask = atom->mask;
-    int firstgroupbit = group->bitmask[atom->firstgroup];
-
-    int flag = 0;
-    for (int i = 0; i < atom->nlocal; i++)
-      if ((mask[i] == groupbit) && (mask[i] && firstgroupbit)) flag = 1;
-
-    int flagall;
-    MPI_Allreduce(&flag, &flagall, 1, MPI_INT, MPI_SUM, world);
-
-    if (flagall) error->all(FLERR, "Cannot do atom/swap on atoms in atom_modify first group");
-  }
 }
 
 /* ----------------------------------------------------------------------
@@ -398,7 +413,7 @@ void FixAtomSwap::pre_exchange()
   comm->exchange();
   comm->borders();
   if (domain->triclinic) domain->lamda2x(atom->nlocal + atom->nghost);
-  if (modify->n_pre_neighbor) modify->pre_neighbor();
+  if (modify->has_fixes(FixConst::PRE_NEIGHBOR)) modify->pre_neighbor();
   neighbor->build(1);
 
   // energy_stored = energy of current state
@@ -425,6 +440,20 @@ void FixAtomSwap::pre_exchange()
   next_reneighbor = update->ntimestep + nevery;
 
   mc_active = 0;
+
+  // if visualization support is enabled, age vizatoms and remove expired ones
+  if (vizsteps > 0) {
+    std::vector<tagint> eraseme;
+    for (const auto &[key, data] : vizatoms) {
+      int idx = atom->map(key);
+      if ((idx < 0) || (data.first < 0)) {
+        eraseme.push_back(key);
+        continue;
+      }
+      vizatoms[key] = std::make_pair(data.first - nevery, data.second);
+    }
+    for (const auto &key : eraseme) vizatoms.erase(key);
+  }
 }
 
 /* ----------------------------------------------------------------------
@@ -465,7 +494,7 @@ int FixAtomSwap::attempt_semi_grand()
     comm->exchange();
     comm->borders();
     if (domain->triclinic) domain->lamda2x(atom->nlocal + atom->nghost);
-    if (modify->n_pre_neighbor) modify->pre_neighbor();
+    if (modify->has_fixes(FixConst::PRE_NEIGHBOR)) modify->pre_neighbor();
     neighbor->build(1);
   } else {
     comm->forward_comm(this);
@@ -490,12 +519,14 @@ int FixAtomSwap::attempt_semi_grand()
   if (success_all) {
     update_semi_grand_atoms_list();
     energy_stored = energy_after;
-    if (ke_flag) {
-      if (i >= 0) {
+    if (i >= 0) {
+      if (ke_flag) {
         atom->v[i][0] *= sqrt_mass_ratio[itype][jtype];
         atom->v[i][1] *= sqrt_mass_ratio[itype][jtype];
         atom->v[i][2] *= sqrt_mass_ratio[itype][jtype];
       }
+      // record atom for which the type was swapped and store the old type
+      if (vizsteps > 0) vizatoms[atom->tag[i]] = std::make_pair(vizsteps, itype);
     }
     return 1;
   }
@@ -553,7 +584,7 @@ int FixAtomSwap::attempt_swap()
     comm->exchange();
     comm->borders();
     if (domain->triclinic) domain->lamda2x(atom->nlocal + atom->nghost);
-    if (modify->n_pre_neighbor) modify->pre_neighbor();
+    if (modify->has_fixes(FixConst::PRE_NEIGHBOR)) modify->pre_neighbor();
     neighbor->build(1);
   } else {
     comm->forward_comm(this);
@@ -579,6 +610,11 @@ int FixAtomSwap::attempt_swap()
         atom->v[j][1] *= sqrt_mass_ratio[jtype][itype];
         atom->v[j][2] *= sqrt_mass_ratio[jtype][itype];
       }
+    }
+    // record atoms for which the type was swapped and store the old types
+    if (vizsteps > 0) {
+      if (i >= 0) vizatoms[atom->tag[i]] = std::make_pair(vizsteps, itype);
+      if (j >= 0) vizatoms[atom->tag[j]] = std::make_pair(vizsteps, jtype);
     }
     energy_stored = energy_after;
     return 1;
@@ -609,10 +645,11 @@ int FixAtomSwap::attempt_swap()
 
 double FixAtomSwap::energy_full()
 {
-  int eflag = 1;
-  int vflag = 0;
+  // flag that we only need to compute the global energy
+  int eflag = ENERGY_GLOBAL | ENERGY_ONLY;
+  int vflag = VIRIAL_NONE;
 
-  if (modify->n_pre_force) modify->pre_force(vflag);
+  if (modify->has_fixes(FixConst::PRE_FORCE)) modify->pre_force(vflag);
 
   if (force->pair) force->pair->compute(eflag, vflag);
 
@@ -625,12 +662,10 @@ double FixAtomSwap::energy_full()
 
   if (force->kspace) force->kspace->compute(eflag, vflag);
 
-  if (modify->n_post_force_any) modify->post_force(vflag);
+  if (modify->has_fixes(FixConst::POST_FORCE_ANY)) modify->post_force(vflag);
 
   update->eflag_global = update->ntimestep;
-  double total_energy = c_pe->compute_scalar();
-
-  return total_energy;
+  return c_pe->compute_scalar();
 }
 
 /* ----------------------------------------------------------------------
@@ -865,19 +900,25 @@ double FixAtomSwap::memory_usage()
 
 void FixAtomSwap::write_restart(FILE *fp)
 {
+  int nglobalvals = 6;
+  int nlocalvals = comm->nprocs;
+  int ntotalvals = nglobalvals + nlocalvals;
+  std::vector<double> list(ntotalvals);
   int n = 0;
-  double list[6];
   list[n++] = random_equal->state();
-  list[n++] = random_unequal->state();
   list[n++] = ubuf(next_reneighbor).d;
   list[n++] = nswap_attempts;
   list[n++] = nswap_successes;
   list[n++] = ubuf(update->ntimestep).d;
+  list[n++] = nlocalvals;
+
+  double state = random_unequal->state();
+  MPI_Gather(&state, 1, MPI_DOUBLE, &list[n], 1, MPI_DOUBLE, 0, world);
 
   if (comm->me == 0) {
-    int size = n * sizeof(double);
+    int size = ntotalvals * sizeof(double);
     fwrite(&size, sizeof(int), 1, fp);
-    fwrite(list, sizeof(double), n, fp);
+    fwrite(list.data(), sizeof(double), ntotalvals, fp);
   }
 }
 
@@ -893,9 +934,6 @@ void FixAtomSwap::restart(char *buf)
   seed = static_cast<int>(list[n++]);
   random_equal->reset(seed);
 
-  seed = static_cast<int>(list[n++]);
-  random_unequal->reset(seed);
-
   next_reneighbor = (bigint) ubuf(list[n++]).i;
 
   nswap_attempts = static_cast<int>(list[n++]);
@@ -904,6 +942,18 @@ void FixAtomSwap::restart(char *buf)
   bigint ntimestep_restart = (bigint) ubuf(list[n++]).i;
   if (ntimestep_restart != update->ntimestep)
     error->all(FLERR, "Must not reset timestep when restarting fix atom/swap");
+
+  // read stored state of RNG unique to this process
+  // if nprocs changed, derive a unique state from the state of proc 0
+
+  auto nlocalvals = (int) list[n++];
+  if (nlocalvals == comm->nprocs) {
+    seed = static_cast<int>(list[n + comm->me]);
+    random_unequal->reset(seed);
+  } else {
+    seed = static_cast<int>(list[n]);
+    random_unequal->reset_rank(seed, comm->me);
+  }
 }
 
 /* ----------------------------------------------------------------------
@@ -919,4 +969,44 @@ void *FixAtomSwap::extract(const char *name, int &dim)
     return (void *) &mc_active;
   }
   return nullptr;
+}
+
+/* ----------------------------------------------------------------------
+   provide graphics information to dump image to render spheres
+   at the location of atoms that were involved in a reaction
+------------------------------------------------------------------------- */
+
+int FixAtomSwap::image(int *&objs, double **&parms)
+{
+  // no visualization without an atom map
+  if (atom->map_style == Atom::MAP_NONE)
+    error->all(FLERR, Error::NOLASTLINE,
+               "Cannot use fix atom/swap in dump image without an atom map");
+
+  memory->destroy(imgobjs);
+  memory->destroy(imgparms);
+
+  int numobjs = vizatoms.size();
+  int n = 0;
+  if (numobjs > 0) {
+    memory->create(imgobjs, numobjs, "atom/swap:imgobjs");
+    memory->create(imgparms, numobjs, 5, "atom/swap:imgparms");
+
+    int idx;
+    const auto *const *const x = atom->x;
+    for (const auto &[key, data] : vizatoms) {
+      idx = atom->map(key);
+      if (idx < 0) continue;
+      imgobjs[n] = Graphics::SPHERE;
+      imgparms[n][0] = data.second; // use stored pre-swap atom type
+      imgparms[n][1] = x[idx][0];
+      imgparms[n][2] = x[idx][1];
+      imgparms[n][3] = x[idx][2];
+      imgparms[n][4] = 0.0;     // radius is set with fflag2 in dump image
+      ++n;
+    }
+  }
+  objs = imgobjs;
+  parms = imgparms;
+  return n;
 }

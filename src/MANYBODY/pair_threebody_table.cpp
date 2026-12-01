@@ -703,6 +703,7 @@ void PairThreebodyTable::uf_lookup(Param *pm, double r12, double r13, double the
 
   //lookup scheme
 
+  // NOLINTBEGIN
   // if it is a symmetric threebody interaction, less table entries are required
   if (pm->symmetric) {
     nr12 = (r12 - pm->mltable->rmin + 0.5 * dr - 0.00000001) / dr;
@@ -730,6 +731,7 @@ void PairThreebodyTable::uf_lookup(Param *pm, double r12, double r13, double the
     itable *= (pm->mltable->ninput * 2);
     itable += ntheta;
   }
+  // NOLINTEND
 
   f11 = pm->mltable->f11file[itable];
   f12 = pm->mltable->f12file[itable];
@@ -760,6 +762,11 @@ void PairThreebodyTable::threebody(Param *paramijk, double rsq1, double rsq2, do
   r13 = sqrt(rsq2);
   rinv = 1.0 / (r12 * r13);
   cs = (delr1[0] * delr2[0] + delr1[1] * delr2[1] + delr1[2] * delr2[2]) * rinv;
+
+  // rounding can push the cosine of a straight angle past +/-1, where acos() is undefined
+
+  cs = MAX(-1.0, MIN(cs, 1.0));
+
   //compute angle between r12 and r13 in degrees
   theta = acos(cs) * 180.0 / MY_PI;
 
