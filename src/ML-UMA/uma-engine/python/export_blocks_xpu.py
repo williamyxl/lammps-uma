@@ -826,6 +826,212 @@ def make_ckpt_forward(backbone, submodules, edge_ac_chunk=None):
     return forward
 
 
+def _nitro_fused_request():
+    """UMA_NITRO_FUSED / UMA_NITRO_FUSED_LAYERS. Empty leaves the export untouched."""
+    raw = os.environ.get("UMA_NITRO_FUSED", "").strip()
+    layers = os.environ.get("UMA_NITRO_FUSED_LAYERS", "").strip()
+    if not raw:
+        if layers:
+            raise SystemExit("UMA_NITRO_FUSED_LAYERS requires UMA_NITRO_FUSED")
+        return [], ""
+    ops = [part.strip() for part in raw.split(",") if part.strip()]
+    allowed = {"f1", "f2", "f3", "f4", "f5"}
+    bad = [name for name in ops if name not in allowed]
+    if bad:
+        raise SystemExit(f"unknown UMA_NITRO_FUSED op: {bad}")
+    if not layers:
+        layers = "all"
+    elif layers != "all":
+        for part in layers.split(","):
+            if not part.strip().isdigit():
+                raise SystemExit(
+                    f"UMA_NITRO_FUSED_LAYERS wants all or a layer list, got {layers}")
+    import uma_n5_ops
+    uma_n5_ops.register()
+    return ops, layers
+
+
+def _install_f1(backbone, layers):
+    """Replace RadialMLP LN+SiLU pairs with uma_n5::f1."""
+    chosen = None if layers == "all" else {
+        int(part) for part in layers.split(",") if part.strip()
+    }
+    n = 0
+    for i, block in enumerate(backbone.blocks):
+        if chosen is not None and i not in chosen:
+            continue
+        for mlp in block.modules():
+            net = getattr(mlp, "net", None)
+            if not isinstance(net, torch.nn.Sequential) or len(net) != 7:
+                continue
+            lin0, ln0, act0, lin1, ln1, act1, lin2 = net
+            if not (
+                isinstance(lin0, torch.nn.Linear)
+                and isinstance(ln0, torch.nn.LayerNorm)
+                and isinstance(act0, torch.nn.SiLU)
+                and isinstance(lin1, torch.nn.Linear)
+                and isinstance(ln1, torch.nn.LayerNorm)
+                and isinstance(act1, torch.nn.SiLU)
+                and isinstance(lin2, torch.nn.Linear)
+            ):
+                continue
+            if ln0.weight is None or ln0.bias is None or ln1.weight is None or ln1.bias is None:
+                raise SystemExit("f1: LayerNorm must be affine")
+
+            def forward(inputs, _lin0=lin0, _ln0=ln0, _lin1=lin1, _ln1=ln1, _lin2=lin2):
+                x = _lin0(inputs)
+                x = torch.ops.uma_n5.f1(x, _ln0.weight, _ln0.bias, float(_ln0.eps))
+                x = _lin1(x)
+                x = torch.ops.uma_n5.f1(x, _ln1.weight, _ln1.bias, float(_ln1.eps))
+                return _lin2(x)
+
+            mlp.forward = forward
+            n += 1
+    if n == 0:
+        raise SystemExit("f1: no RadialMLP LN+SiLU pair found on the selected layers")
+    print(f"N57_F1_PATCH mlps={n} of {len(backbone.blocks)} blocks", flush=True)
+
+
+def _install_f3(backbone, layers):
+    """Replace each selected RadialMLP with uma_n5::f3 (N=1 chain).
+
+    x_edge is layer-specific (distance + source/target embeddings), so the
+    four-layer W1 merge is N independent chains, not one shared-x GEMM.
+    """
+    chosen = None if layers == "all" else {
+        int(part) for part in layers.split(",") if part.strip()
+    }
+    n = 0
+    for i, block in enumerate(backbone.blocks):
+        if chosen is not None and i not in chosen:
+            continue
+        for mlp in block.modules():
+            net = getattr(mlp, "net", None)
+            if not isinstance(net, torch.nn.Sequential) or len(net) != 7:
+                continue
+            lin0, ln0, act0, lin1, ln1, act1, lin2 = net
+            if not (
+                isinstance(lin0, torch.nn.Linear)
+                and isinstance(ln0, torch.nn.LayerNorm)
+                and isinstance(act0, torch.nn.SiLU)
+                and isinstance(lin1, torch.nn.Linear)
+                and isinstance(ln1, torch.nn.LayerNorm)
+                and isinstance(act1, torch.nn.SiLU)
+                and isinstance(lin2, torch.nn.Linear)
+            ):
+                continue
+            if ln0.weight is None or ln0.bias is None or ln1.weight is None or ln1.bias is None:
+                raise SystemExit("f3: LayerNorm must be affine")
+            if float(ln0.eps) != float(ln1.eps):
+                raise SystemExit("f3: LayerNorm eps mismatch inside RadialMLP")
+
+            def forward(
+                inputs,
+                _lin0=lin0,
+                _ln0=ln0,
+                _lin1=lin1,
+                _ln1=ln1,
+                _lin2=lin2,
+            ):
+                y = torch.ops.uma_n5.f3(
+                    inputs,
+                    _lin0.weight,
+                    _lin0.bias,
+                    _ln0.weight.unsqueeze(0),
+                    _ln0.bias.unsqueeze(0),
+                    _lin1.weight.unsqueeze(0),
+                    _lin1.bias.unsqueeze(0),
+                    _ln1.weight.unsqueeze(0),
+                    _ln1.bias.unsqueeze(0),
+                    _lin2.weight.unsqueeze(0),
+                    _lin2.bias.unsqueeze(0),
+                    float(_ln0.eps),
+                )
+                return y[0]
+
+            mlp.forward = forward
+            n += 1
+    if n == 0:
+        raise SystemExit("f3: no RadialMLP found on the selected layers")
+    print(f"N58_F3_PATCH mlps={n} of {len(backbone.blocks)} blocks", flush=True)
+
+
+def _install_f2(backbone, layers):
+    """Replace GateActivation on the selected blocks with uma_n5::f2."""
+    chosen = None if layers == "all" else {
+        int(part) for part in layers.split(",") if part.strip()
+    }
+    n = 0
+    for i, block in enumerate(backbone.blocks):
+        if chosen is not None and i not in chosen:
+            continue
+        act = block.edge_wise.act
+        expand = act.expand_index
+
+        def forward(gating_scalars, input_tensors, _expand=expand):
+            return torch.ops.uma_n5.f2(gating_scalars, input_tensors, _expand)
+
+        act.forward = forward
+        n += 1
+    print(f"N54_F2_PATCH layers={n} of {len(backbone.blocks)}", flush=True)
+
+
+def _install_f4(backbone, layers):
+    """Replace the gather+rotate on the selected blocks with uma_n5::f4."""
+    chosen = None if layers == "all" else {
+        int(part) for part in layers.split(",") if part.strip()
+    }
+    n = 0
+    for i, block in enumerate(backbone.blocks):
+        if chosen is not None and i not in chosen:
+            continue
+        inner = block.edge_wise.backend
+
+        def _wrap(backend):
+            class _Backend:
+                def node_to_edge_wigner_permute(self, x_full, edge_index, wigner):
+                    return torch.ops.uma_n5.f4(x_full, edge_index, wigner)
+
+                def __getattr__(self, name):
+                    return getattr(backend, name)
+
+            return _Backend()
+
+        block.edge_wise.backend = _wrap(inner)
+        n += 1
+    print(f"N55_F4_PATCH layers={n} of {len(backbone.blocks)}", flush=True)
+
+
+def _install_f5(backbone, layers):
+    """Replace the inverse rotation and scatter with uma_n5::f5."""
+    chosen = None if layers == "all" else {
+        int(part) for part in layers.split(",") if part.strip()
+    }
+    n = 0
+    for i, block in enumerate(backbone.blocks):
+        if chosen is not None and i not in chosen:
+            continue
+        inner = block.edge_wise.backend
+
+        def _wrap(backend):
+            class _Backend:
+                def permute_wigner_inv_edge_to_node(
+                    self, x_message, wigner_inv, edge_index, num_nodes, node_offset=0,
+                ):
+                    return torch.ops.uma_n5.f5(
+                        x_message, wigner_inv, edge_index, int(num_nodes), int(node_offset),
+                    )
+
+                def __getattr__(self, name):
+                    return getattr(backend, name)
+
+            return _Backend()
+
+        block.edge_wise.backend = _wrap(inner)
+        n += 1
+    print(f"N56_F5_PATCH layers={n} of {len(backbone.blocks)}", flush=True)
+
+
 def main() -> int:
     ckpt_s = os.environ.get("UMA_CHECKPOINT") or os.environ.get("UMA_CKPT") or ""
     if ckpt_s in ("", "0", "1"):
@@ -856,7 +1062,14 @@ def main() -> int:
     # (edges are sharded + collectives injected), so skip it for W>1.
     if gp:
         do_reconstruct = False
+    fused_ops, fused_layers = _nitro_fused_request()
     print(f"EXPORT_WORLD={world} EXPORT_RANK={rank} gp={gp} -> {out}", flush=True)
+    print(f"N53_EXPORT fused={','.join(fused_ops)} layers={fused_layers}", flush=True)
+    nitro_merge_mole = os.environ.get("UMA_NITRO_MERGE_MOLE", "0").strip() in (
+        "1", "true", "yes")
+    if nitro_merge_mole and not os.environ.get("EXPORT_ATOMS", "").strip():
+        raise SystemExit("UMA_NITRO_MERGE_MOLE=1 needs EXPORT_ATOMS (the real composition)")
+    print(f"N4_EXPORT merge_mole={int(nitro_merge_mole)}", flush=True)
 
     # Wigner-chunk fix (correct FP64 backward at large edge counts).
     os.environ.setdefault("FXPU_WIGNER_PREP_CHUNK", "65536")
@@ -927,7 +1140,9 @@ def main() -> int:
         s.external_graph_gen = True
         s.activation_checkpointing = False   # replaced by per-block uma_ckpt op
         s.execution_mode = "general"
-        s.merge_mole = False
+        # Step 30 (N4-a): UMA_NITRO_MERGE_MOLE=1 folds the expert coefficients into
+        # plain Linear weights for the exported composition (fairchem merge_MOLE_model).
+        s.merge_mole = nitro_merge_mole
         return s
 
     install_ckpt_ops()
@@ -983,6 +1198,16 @@ def main() -> int:
     else:
         wrapper = make_traced_export_wrapper(model, task).eval().to(trace_dev)
     backbone = wrapper.inner.backbone
+    if "f1" in fused_ops:
+        _install_f1(backbone, fused_layers)
+    if "f3" in fused_ops:
+        _install_f3(backbone, fused_layers)
+    if "f2" in fused_ops:
+        _install_f2(backbone, fused_layers)
+    if "f4" in fused_ops:
+        _install_f4(backbone, fused_layers)
+    if "f5" in fused_ops:
+        _install_f5(backbone, fused_layers)
 
     # INTRA-block edge-chunk AC: per-block checkpointing (uma_ckpt) bounds
     # CROSS-block memory, but a single block's SO2 conv over ALL edges still
@@ -1411,6 +1636,20 @@ def main() -> int:
                 "uma_ckpt.chunk loop; edges sharded by node partition "
                 "(tensor_split(arange(N), W)[R] centers); C++ handles the force "
                 "all_reduce. Artifacts in OUT/w{W}/r{R}/.")
+        if nitro_merge_mole:
+            from collections import Counter
+            comp = Counter(int(z) for z in atoms.get_atomic_numbers())
+            meta_d["nitro_merge_mole"] = {
+                "composition": {str(k): int(v) for k, v in sorted(comp.items())},
+                "charge": int(atoms.info.get("charge", 0)),
+                "spin": int(atoms.info.get("spin", 0)),
+            }
+            meta_d["export_notes"].append("N4-a MOLE coefficients folded at export")
+        if fused_ops:
+            meta_d["nitro_fused"] = ",".join(fused_ops)
+            meta_d["nitro_fused_layers"] = fused_layers
+            meta_d["export_notes"].append(
+                "N5 fused ops " + ",".join(fused_ops) + " layers " + fused_layers)
         (out / "metadata.json").write_text(
             json.dumps(meta_d, indent=2, default=str))
 
@@ -1477,14 +1716,22 @@ def main() -> int:
         n_block = allgraphs.count("uma_ckpt::block")
         n_chunk = allgraphs.count("uma_ckpt::chunk")
         n_edeg = allgraphs.count("uma_ckpt::edge_degree")
+        n_f1 = allgraphs.count("uma_n5::f1")
+        n_f2 = allgraphs.count("uma_n5::f2")
+        n_f3 = allgraphs.count("uma_n5::f3")
+        n_f4 = allgraphs.count("uma_n5::f4")
+        n_f5 = allgraphs.count("uma_n5::f5")
         report["graph_check"] = {
             "all_gather_nodes": n_gather, "block": n_block,
             "chunk": n_chunk, "edge_degree": n_edeg,
+            "uma_n5_f1": n_f1, "uma_n5_f2": n_f2, "uma_n5_f3": n_f3,
+            "uma_n5_f4": n_f4, "uma_n5_f5": n_f5,
             "expected_gather_per_block": world > 1,
             "top_frozen_opaque": bool(top_opaque),
         }
         print(f"[graph-check] all_gather_nodes={n_gather} block={n_block} "
-              f"chunk={n_chunk} edge_degree={n_edeg} (num_layers="
+              f"chunk={n_chunk} edge_degree={n_edeg} uma_n5_f1={n_f1} "
+              f"uma_n5_f2={n_f2} uma_n5_f3={n_f3} uma_n5_f4={n_f4} uma_n5_f5={n_f5} (num_layers="
               f"{int(backbone.num_layers)})"
               f"{' [top frozen: block/edge_degree counts N/A]' if top_opaque else ''}",
               flush=True)
@@ -1527,6 +1774,26 @@ def main() -> int:
     if "gp_structure_ok" in gc and gc.get("gp_structure_ok") is not True:
         print("EXPORT FAIL: GP graph-structure check did not PASS "
               f"(gp_structure_ok={gc.get('gp_structure_ok')})", flush=True)
+        fail = True
+    if "f1" in fused_ops and gc.get("uma_n5_f1", 0) < 1:
+        print("EXPORT FAIL: UMA_NITRO_FUSED includes f1 but the traced graph "
+              "has no uma_n5::f1", flush=True)
+        fail = True
+    if "f3" in fused_ops and gc.get("uma_n5_f3", 0) < 1:
+        print("EXPORT FAIL: UMA_NITRO_FUSED includes f3 but the traced graph "
+              "has no uma_n5::f3", flush=True)
+        fail = True
+    if "f2" in fused_ops and gc.get("uma_n5_f2", 0) < 1:
+        print("EXPORT FAIL: UMA_NITRO_FUSED includes f2 but the traced graph "
+              "has no uma_n5::f2", flush=True)
+        fail = True
+    if "f4" in fused_ops and gc.get("uma_n5_f4", 0) < 1:
+        print("EXPORT FAIL: UMA_NITRO_FUSED includes f4 but the traced graph "
+              "has no uma_n5::f4", flush=True)
+        fail = True
+    if "f5" in fused_ops and gc.get("uma_n5_f5", 0) < 1:
+        print("EXPORT FAIL: UMA_NITRO_FUSED includes f5 but the traced graph "
+              "has no uma_n5::f5", flush=True)
         fail = True
     if "single_tile_no_gather_ok" in gc and gc.get("single_tile_no_gather_ok") is not True:
         print("EXPORT FAIL: single-tile artifact unexpectedly contains all_gather "

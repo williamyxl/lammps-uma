@@ -154,6 +154,171 @@ if(UMA_ENGINE_USE_XPU)
       target_link_libraries(uma_engine PUBLIC ${ONECCL_ROOT}/lib/libur_loader.so)
     endif()
     message(STATUS "uma-engine: XCCL enabled (icpx object); icpx libs ${UMA_ICPX_LIBDIR}")
+
+    # Step 14 (S3). Same icpx object pattern as xccl_peer.o. The op is linked
+    # and its static registration runs; the stock model does not call it.
+    # compile_sycl.sh is the flag source that passed step 12.
+    set(_silu_dir "${CMAKE_CURRENT_SOURCE_DIR}/../../../pbs/nitro/s1")
+    set(_silu_src "${_silu_dir}/uma_sycl_silu.sycl.cpp")
+    set(_silu_obj "${CMAKE_CURRENT_BINARY_DIR}/uma_sycl_silu.o")
+    set(_silu_incs -I${_silu_dir})
+    foreach(_d ${TORCH_INCLUDE_DIRS})
+      list(APPEND _silu_incs -I${_d})
+    endforeach()
+    add_custom_command(
+      OUTPUT ${_silu_obj}
+      COMMAND ${_silu_dir}/compile_sycl.sh ${_silu_incs}
+              -c ${_silu_src} -o ${_silu_obj}
+      DEPENDS ${_silu_src}
+              ${_silu_dir}/uma_sycl_schema.h
+              ${_silu_dir}/compile_sycl.sh
+      COMMENT "Compiling uma_sycl_silu.sycl.cpp with icpx"
+      VERBATIM)
+    add_custom_target(uma_sycl_obj DEPENDS ${_silu_obj})
+    add_dependencies(uma_engine uma_sycl_obj)
+    target_link_libraries(uma_engine PUBLIC ${_silu_obj})
+    target_compile_definitions(uma_engine PRIVATE UMA_SYCL_OPS_LINKED)
+    message(STATUS "uma-engine: uma_sycl_silu.o linked (unused by the model)")
+
+    # Step 22 (N5.3). Same icpx object pattern as uma_sycl_silu.o. The schemas
+    # are linked; an empty UMA_NITRO_FUSED does not call them.
+    set(_n5_src "${CMAKE_CURRENT_SOURCE_DIR}/src/n5_ops.sycl.cpp")
+    set(_n5_obj "${CMAKE_CURRENT_BINARY_DIR}/uma_n5_ops.o")
+    set(_n5_incs -I${CMAKE_CURRENT_SOURCE_DIR}/include)
+    foreach(_d ${TORCH_INCLUDE_DIRS})
+      list(APPEND _n5_incs -I${_d})
+    endforeach()
+    add_custom_command(
+      OUTPUT ${_n5_obj}
+      COMMAND ${_silu_dir}/compile_sycl.sh ${_n5_incs}
+              -c ${_n5_src} -o ${_n5_obj}
+      DEPENDS ${_n5_src}
+              ${CMAKE_CURRENT_SOURCE_DIR}/include/uma/n5_ops.h
+              ${_silu_dir}/compile_sycl.sh
+      COMMENT "Compiling n5_ops.sycl.cpp with icpx"
+      VERBATIM)
+    add_custom_target(uma_n5_obj DEPENDS ${_n5_obj})
+    add_dependencies(uma_engine uma_n5_obj)
+    target_link_libraries(uma_engine PUBLIC ${_n5_obj})
+    target_compile_definitions(uma_engine PRIVATE UMA_N5_OPS_LINKED)
+    message(STATUS "uma-engine: uma_n5_ops.o linked")
+
+    # Step 23 (N5.4). The gate kernel is a shared library, same reason as
+    # libuma_n1b.so: a g++ link of the .o drops the device image once oneCCL
+    # has its own context.
+    set(_f2_src "${CMAKE_CURRENT_SOURCE_DIR}/src/f2_engine.sycl.cpp")
+    set(_f2_so "${CMAKE_CURRENT_BINARY_DIR}/libuma_f2.so")
+    add_custom_command(
+      OUTPUT ${_f2_so}
+      COMMAND ${UMA_ICPX} -fsycl -fPIC -shared -O2 -std=c++17
+              -fp-model=precise -D_GLIBCXX_USE_CXX11_ABI=1
+              ${_n5_incs}
+              ${_f2_src} -o ${_f2_so}
+      DEPENDS ${_f2_src} ${CMAKE_CURRENT_SOURCE_DIR}/include/uma/n5_ops.h
+      COMMENT "icpx -fsycl -shared libuma_f2.so"
+      VERBATIM)
+    add_custom_target(uma_f2_so DEPENDS ${_f2_so})
+    add_dependencies(uma_engine uma_f2_so)
+    target_link_libraries(uma_engine PUBLIC ${_f2_so})
+    target_compile_definitions(uma_engine PRIVATE UMA_F2_LINKED)
+    message(STATUS "uma-engine: libuma_f2.so linked")
+
+    # Step 24 (N5.5). Same shared-library link as the gate kernel.
+    set(_f4_src "${CMAKE_CURRENT_SOURCE_DIR}/src/f4_engine.sycl.cpp")
+    set(_f4_so "${CMAKE_CURRENT_BINARY_DIR}/libuma_f4.so")
+    add_custom_command(
+      OUTPUT ${_f4_so}
+      COMMAND ${UMA_ICPX} -fsycl -fPIC -shared -O2 -std=c++17
+              -fp-model=precise -D_GLIBCXX_USE_CXX11_ABI=1
+              ${_n5_incs}
+              ${_f4_src} -o ${_f4_so}
+      DEPENDS ${_f4_src} ${CMAKE_CURRENT_SOURCE_DIR}/include/uma/n5_ops.h
+      COMMENT "icpx -fsycl -shared libuma_f4.so"
+      VERBATIM)
+    add_custom_target(uma_f4_so DEPENDS ${_f4_so})
+    add_dependencies(uma_engine uma_f4_so)
+    target_link_libraries(uma_engine PUBLIC ${_f4_so})
+    target_compile_definitions(uma_engine PRIVATE UMA_F4_LINKED)
+    message(STATUS "uma-engine: libuma_f4.so linked")
+
+    # Step 26 (N5.7). Work-group 32 LayerNorm+SiLU, same shared-library link.
+    set(_f1_src "${CMAKE_CURRENT_SOURCE_DIR}/src/f1_engine.sycl.cpp")
+    set(_f1_so "${CMAKE_CURRENT_BINARY_DIR}/libuma_f1.so")
+    add_custom_command(
+      OUTPUT ${_f1_so}
+      COMMAND ${UMA_ICPX} -fsycl -fPIC -shared -O2 -std=c++17
+              -fp-model=precise -D_GLIBCXX_USE_CXX11_ABI=1
+              ${_n5_incs}
+              ${_f1_src} -o ${_f1_so}
+      DEPENDS ${_f1_src} ${CMAKE_CURRENT_SOURCE_DIR}/include/uma/n5_ops.h
+      COMMENT "icpx -fsycl -shared libuma_f1.so"
+      VERBATIM)
+    add_custom_target(uma_f1_so DEPENDS ${_f1_so})
+    add_dependencies(uma_engine uma_f1_so)
+    target_link_libraries(uma_engine PUBLIC ${_f1_so})
+    target_compile_definitions(uma_engine PRIVATE UMA_F1_LINKED)
+    message(STATUS "uma-engine: libuma_f1.so linked")
+
+    # Step 27 (N5.8). Work-group 32 radial chain, same shared-library link.
+    set(_f3_src "${CMAKE_CURRENT_SOURCE_DIR}/src/f3_engine.sycl.cpp")
+    set(_f3_so "${CMAKE_CURRENT_BINARY_DIR}/libuma_f3.so")
+    add_custom_command(
+      OUTPUT ${_f3_so}
+      COMMAND ${UMA_ICPX} -fsycl -fPIC -shared -O2 -std=c++17
+              -fp-model=precise -D_GLIBCXX_USE_CXX11_ABI=1
+              ${_n5_incs}
+              ${_f3_src} -o ${_f3_so}
+      DEPENDS ${_f3_src} ${CMAKE_CURRENT_SOURCE_DIR}/include/uma/n5_ops.h
+      COMMENT "icpx -fsycl -shared libuma_f3.so"
+      VERBATIM)
+    add_custom_target(uma_f3_so DEPENDS ${_f3_so})
+    add_dependencies(uma_engine uma_f3_so)
+    target_link_libraries(uma_engine PUBLIC ${_f3_so})
+    target_compile_definitions(uma_engine PRIVATE UMA_F3_LINKED)
+    message(STATUS "uma-engine: libuma_f3.so linked")
+
+    # Step 25 (N5.6). Work-group 64 scatter, same shared-library link.
+    set(_f5_src "${CMAKE_CURRENT_SOURCE_DIR}/src/f5_engine.sycl.cpp")
+    set(_f5_so "${CMAKE_CURRENT_BINARY_DIR}/libuma_f5.so")
+    add_custom_command(
+      OUTPUT ${_f5_so}
+      COMMAND ${UMA_ICPX} -fsycl -fPIC -shared -O2 -std=c++17
+              -fp-model=precise -D_GLIBCXX_USE_CXX11_ABI=1
+              ${_n5_incs}
+              ${_f5_src} -o ${_f5_so}
+      DEPENDS ${_f5_src} ${CMAKE_CURRENT_SOURCE_DIR}/include/uma/n5_ops.h
+      COMMENT "icpx -fsycl -shared libuma_f5.so"
+      VERBATIM)
+    add_custom_target(uma_f5_so DEPENDS ${_f5_so})
+    add_dependencies(uma_engine uma_f5_so)
+    target_link_libraries(uma_engine PUBLIC ${_f5_so})
+    target_compile_definitions(uma_engine PRIVATE UMA_F5_LINKED)
+    message(STATUS "uma-engine: libuma_f5.so linked")
+
+    # Step 16 (N1-b). A g++ link of the .o drops the device image once oneCCL
+    # has created its own context (W=1 worked, W=2 segfaulted in the first
+    # kernel). Link a shared library with icpx -fsycl so the image stays.
+    set(_n1b_src "${CMAKE_CURRENT_SOURCE_DIR}/src/n1b_graph.sycl.cpp")
+    set(_n1b_so "${CMAKE_CURRENT_BINARY_DIR}/libuma_n1b.so")
+    set(_n1b_incs -I${CMAKE_CURRENT_SOURCE_DIR}/include)
+    foreach(_d ${TORCH_INCLUDE_DIRS})
+      list(APPEND _n1b_incs -I${_d})
+    endforeach()
+    add_custom_command(
+      OUTPUT ${_n1b_so}
+      COMMAND ${UMA_ICPX} -fsycl -fPIC -shared -O2 -std=c++17
+              -fp-model=precise -D_GLIBCXX_USE_CXX11_ABI=1
+              ${_n1b_incs}
+              ${_n1b_src} -o ${_n1b_so}
+      DEPENDS ${_n1b_src} ${CMAKE_CURRENT_SOURCE_DIR}/include/uma/n1b_graph.h
+      COMMENT "icpx -fsycl -shared libuma_n1b.so"
+      VERBATIM)
+    add_custom_target(uma_n1b_so DEPENDS ${_n1b_so})
+    add_dependencies(uma_engine uma_n1b_so)
+    target_link_libraries(uma_engine PUBLIC ${_n1b_so})
+    target_link_options(uma_engine PUBLIC "-Wl,-rpath,${CMAKE_CURRENT_BINARY_DIR}")
+    target_compile_definitions(uma_engine PRIVATE UMA_N1B_SYCL)
+    message(STATUS "uma-engine: libuma_n1b.so linked")
   endif()
 endif()
 if(UMA_ENGINE_USE_CUDA)
