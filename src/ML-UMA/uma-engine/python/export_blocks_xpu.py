@@ -1140,7 +1140,7 @@ def main() -> int:
         s.external_graph_gen = True
         s.activation_checkpointing = False   # replaced by per-block uma_ckpt op
         s.execution_mode = "general"
-        # Step 30 (N4-a): UMA_NITRO_MERGE_MOLE=1 folds the expert coefficients into
+        # UMA_NITRO_MERGE_MOLE=1 folds the expert coefficients into
         # plain Linear weights for the exported composition (fairchem merge_MOLE_model).
         s.merge_mole = nitro_merge_mole
         return s
@@ -1644,12 +1644,12 @@ def main() -> int:
                 "charge": int(atoms.info.get("charge", 0)),
                 "spin": int(atoms.info.get("spin", 0)),
             }
-            meta_d["export_notes"].append("N4-a MOLE coefficients folded at export")
+            meta_d["export_notes"].append("MOLE coefficients folded at export")
         if fused_ops:
             meta_d["nitro_fused"] = ",".join(fused_ops)
             meta_d["nitro_fused_layers"] = fused_layers
             meta_d["export_notes"].append(
-                "N5 fused ops " + ",".join(fused_ops) + " layers " + fused_layers)
+                "fused ops " + ",".join(fused_ops) + " layers " + fused_layers)
         (out / "metadata.json").write_text(
             json.dumps(meta_d, indent=2, default=str))
 

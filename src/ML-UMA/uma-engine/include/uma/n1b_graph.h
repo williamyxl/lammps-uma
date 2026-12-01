@@ -1,6 +1,6 @@
 #pragma once
 
-// Step 16 (N1-b). SYCL candidate pairs for the device neighbor builder.
+// SYCL candidate pairs for the device neighbor builder.
 // Order and max_neighbors truncation stay in emit_graph. This header is
 // GCC-safe: the kernels live in n1b_graph.sycl.cpp.
 

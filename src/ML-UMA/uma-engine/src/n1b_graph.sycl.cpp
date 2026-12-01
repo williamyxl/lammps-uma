@@ -1,4 +1,4 @@
-// Step 16 (N1-b). FP64 SYCL candidate builder. The cutoff test is the same
+// FP64 SYCL candidate builder. The cutoff test is the same
 // comparison the host builder uses. Edge order is not decided here.
 
 #include "uma/n1b_graph.h"
@@ -35,7 +35,7 @@ WrapCell make_wrap(const double cell[3][3], const int pbc[3]) {
 
 void wrap_positions_sycl(sycl::queue& q, const double* pos, double* out, int64_t n, WrapCell w) {
   if (std::abs(w.det) < 1e-12) {
-    throw std::runtime_error("N1-b wrap: degenerate cell");
+    throw std::runtime_error("device neighbor builder: degenerate cell");
   }
   q.parallel_for<class N1bWrap>(sycl::range<1>(static_cast<size_t>(n)), [=](sycl::id<1> id) {
       const int64_t i = static_cast<int64_t>(id[0]);

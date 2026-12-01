@@ -1,6 +1,6 @@
 #pragma once
 
-// Step 22 (N5.3). One schema string per fused op. The Python stand-in reads
+// One schema string per fused op. The Python stand-in reads
 // these lines. A later block stage replaces the body; the name stays. An empty
 // UMA_NITRO_FUSED does not call any of them, so the traced graph stays the
 // stock graph.

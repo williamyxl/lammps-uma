@@ -1,4 +1,4 @@
-// Step 22 (N5.3). Registers the five fused-op schemas and links them into
+// Registers the five fused-op schemas and links them into
 // uma_engine. The bodies are the export-time stand-in: they must not run in
 // the model. An empty flag set never traces a call, so a call here is a bug.
 
@@ -21,5 +21,5 @@ TORCH_LIBRARY(uma_n5, m) {
   m.def(UMA_N5_F5_SCHEMA);
 }
 
-// f3 is implemented in libuma_f3.so (step 27). The identity stub lived here
+// f3 is implemented in libuma_f3.so. The identity stub lived here
 // until that schema gained weights.

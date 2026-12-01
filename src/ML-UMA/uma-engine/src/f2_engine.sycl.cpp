@@ -1,4 +1,4 @@
-// Step 23 (N5.4). In-model fused gate, work-group 128. Linked as a shared
+// In-model fused gate, work-group 128. Linked as a shared
 // library so the device image survives oneCCL. Schema is uma_n5::f2.
 
 #include "uma/n5_ops.h"

@@ -1,4 +1,4 @@
-// Step 27 (N5.8). In-model fused radial MLP chain, work-group 32 LN+SiLU.
+// In-model fused radial MLP chain, work-group 32 LN+SiLU.
 // GEMMs stay on vendor linear. Linked as a shared library so the device
 // image survives oneCCL. Schema is uma_n5::f3. Weights do not require grad.
 

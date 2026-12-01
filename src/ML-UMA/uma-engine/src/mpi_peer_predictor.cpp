@@ -350,7 +350,7 @@ Prediction MpiPeerPredictor::predict_host_body(int n, const double* pos_xyz,
     // not change species mid-run; trust the n match.
   } else {
     if (metadata_.nitro_merge_mole) {
-      // Step 30 (N4-a): the folded artifact is valid for its exported composition,
+      // the folded artifact is valid for its exported composition,
       // charge and spin only. The runtime always runs charge 0 and spin 0.
       std::map<int, long long> cnt;
       for (int i = 0; i < n; ++i) cnt[atomic_numbers[i]] += 1;

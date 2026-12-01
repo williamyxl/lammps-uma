@@ -181,7 +181,7 @@ if(UMA_ENGINE_USE_XPU)
     target_compile_definitions(uma_engine PRIVATE UMA_N5_OPS_LINKED)
     message(STATUS "uma-engine: uma_n5_ops.o linked")
 
-    # Step 23 (N5.4). The gate kernel is a shared library, same reason as
+    # The gate kernel is a shared library, same reason as
     # libuma_n1b.so: a g++ link of the .o drops the device image once oneCCL
     # has its own context.
     set(_f2_src "${CMAKE_CURRENT_SOURCE_DIR}/src/f2_engine.sycl.cpp")
@@ -201,7 +201,7 @@ if(UMA_ENGINE_USE_XPU)
     target_compile_definitions(uma_engine PRIVATE UMA_F2_LINKED)
     message(STATUS "uma-engine: libuma_f2.so linked")
 
-    # Step 24 (N5.5). Same shared-library link as the gate kernel.
+    # Same shared-library link as the gate kernel.
     set(_f4_src "${CMAKE_CURRENT_SOURCE_DIR}/src/f4_engine.sycl.cpp")
     set(_f4_so "${CMAKE_CURRENT_BINARY_DIR}/libuma_f4.so")
     add_custom_command(
@@ -219,7 +219,7 @@ if(UMA_ENGINE_USE_XPU)
     target_compile_definitions(uma_engine PRIVATE UMA_F4_LINKED)
     message(STATUS "uma-engine: libuma_f4.so linked")
 
-    # Step 26 (N5.7). Work-group 32 LayerNorm+SiLU, same shared-library link.
+    # Work-group 32 LayerNorm+SiLU, same shared-library link.
     set(_f1_src "${CMAKE_CURRENT_SOURCE_DIR}/src/f1_engine.sycl.cpp")
     set(_f1_so "${CMAKE_CURRENT_BINARY_DIR}/libuma_f1.so")
     add_custom_command(
@@ -237,7 +237,7 @@ if(UMA_ENGINE_USE_XPU)
     target_compile_definitions(uma_engine PRIVATE UMA_F1_LINKED)
     message(STATUS "uma-engine: libuma_f1.so linked")
 
-    # Step 27 (N5.8). Work-group 32 radial chain, same shared-library link.
+    # Work-group 32 radial chain, same shared-library link.
     set(_f3_src "${CMAKE_CURRENT_SOURCE_DIR}/src/f3_engine.sycl.cpp")
     set(_f3_so "${CMAKE_CURRENT_BINARY_DIR}/libuma_f3.so")
     add_custom_command(
@@ -255,7 +255,7 @@ if(UMA_ENGINE_USE_XPU)
     target_compile_definitions(uma_engine PRIVATE UMA_F3_LINKED)
     message(STATUS "uma-engine: libuma_f3.so linked")
 
-    # Step 25 (N5.6). Work-group 64 scatter, same shared-library link.
+    # Work-group 64 scatter, same shared-library link.
     set(_f5_src "${CMAKE_CURRENT_SOURCE_DIR}/src/f5_engine.sycl.cpp")
     set(_f5_so "${CMAKE_CURRENT_BINARY_DIR}/libuma_f5.so")
     add_custom_command(
@@ -273,7 +273,7 @@ if(UMA_ENGINE_USE_XPU)
     target_compile_definitions(uma_engine PRIVATE UMA_F5_LINKED)
     message(STATUS "uma-engine: libuma_f5.so linked")
 
-    # Step 16 (N1-b). A g++ link of the .o drops the device image once oneCCL
+    # A g++ link of the .o drops the device image once oneCCL
     # has created its own context (W=1 worked, W=2 segfaulted in the first
     # kernel). Link a shared library with icpx -fsycl so the image stays.
     set(_n1b_src "${CMAKE_CURRENT_SOURCE_DIR}/src/n1b_graph.sycl.cpp")

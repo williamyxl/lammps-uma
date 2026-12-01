@@ -168,7 +168,7 @@ ArtifactMetadata load_artifact_metadata(const std::string& metadata_path) {
     }
   }
 
-  // Step 22 (N5.3). Absent or empty means the stock graph. A listed op must
+  // Absent or empty means the stock graph. A listed op must
   // have its schema linked into this binary.
   meta.nitro_fused = opt_string(j, "nitro_fused");
   meta.nitro_fused_layers = opt_string(j, "nitro_fused_layers");
@@ -196,7 +196,7 @@ ArtifactMetadata load_artifact_metadata(const std::string& metadata_path) {
   }
   std::cerr << "N53_FUSED requested=" << meta.nitro_fused << "\n" << std::flush;
 
-  // Step 30 (N4-a). A folded artifact is valid for one composition only.
+  // A folded artifact is valid for one composition only.
   if (j.contains("nitro_merge_mole") && j["nitro_merge_mole"].is_object()) {
     const auto& m = j["nitro_merge_mole"];
     meta.nitro_merge_mole = true;

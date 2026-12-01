@@ -1,4 +1,4 @@
-// Step 26 (N5.7). In-model fused LayerNorm + SiLU, work-group 32.
+// In-model fused LayerNorm + SiLU, work-group 32.
 // Linked as a shared library so the device image survives oneCCL.
 // Schema is uma_n5::f1. Weights do not require grad.
 

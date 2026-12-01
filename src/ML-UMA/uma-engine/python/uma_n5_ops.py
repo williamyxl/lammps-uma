@@ -1,4 +1,4 @@
-"""Step 22 (N5.3). Export-time stand-in for the five fused ops.
+"""Export-time stand-in for the five fused ops.
 
 Schemas are read from include/uma/n5_ops.h so the traced name matches the
 engine. The eager body returns its input. The exporter calls nothing here

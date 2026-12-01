@@ -1,4 +1,4 @@
-// Step 25 (N5.6). In-model fused inverse rotation and scatter, work-group 64.
+// In-model fused inverse rotation and scatter, work-group 64.
 // Linked as a shared library so the device image survives oneCCL.
 
 #include "uma/n5_ops.h"

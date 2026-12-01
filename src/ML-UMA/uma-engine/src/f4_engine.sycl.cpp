@@ -1,4 +1,4 @@
-// Step 24 (N5.5). In-model fused gather + Wigner rotation, work-group 128.
+// In-model fused gather + Wigner rotation, work-group 128.
 // Linked as a shared library so the device image survives oneCCL.
 // Schema is uma_n5::f4. The GEMMs stay in the traced graph.
 
