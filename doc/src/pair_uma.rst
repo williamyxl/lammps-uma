@@ -14,7 +14,7 @@ Syntax
 
   .. parsed-literal::
 
-     keyword = *precision* or *devices* or *virial* or *ac* or *decomp* or *neigh*
+     keyword = *precision* or *devices* or *virial* or *ac* or *decomp* or *neigh* or *cleanup*
        *precision* value = *double*
          *double* = FP64 positions, energy, and forces (required)
        *devices* value = N
@@ -32,6 +32,9 @@ Syntax
        *neigh* value = *lammps* or *engine*
          *lammps* = consume the LAMMPS neighbor list (default)
          *engine* = rebuild the graph inside the engine (debug / triclinic)
+       *cleanup* value = *yes* or *no*
+         *yes* = delete the exported artifact files when the pair style is destroyed
+         *no* = leave the artifact in place (default)
 
 Examples
 """"""""
@@ -126,6 +129,74 @@ rank per GPU** with ``devices 1`` (the default).  Combining ``devices`` >
 The *ac*, *virial*, *decomp*, and *neigh* keywords are the only runtime
 API.  Process environment variables are not read for these knobs.
 
+Optional performance settings
+"""""""""""""""""""""""""""""
+
+The following settings are off by default.  With none of them set, the
+exported artifact and the energies and forces are those of the default
+path.  They are read from the process environment, not from pair_style
+keywords, and the export-time ones are written into the artifact
+manifest.  On Intel GPUs with an XPU build, each one reproduces the
+default path to FP64 round-off: on the NaCl and ZIF-8 test cells the
+potential energy changes by less than 1e-9 eV.
+
+Export time (``export_blocks_xpu.py``):
+
+* ``UMA_NITRO_FUSED`` is a comma list of fused-operator names chosen
+  from ``f1``, ``f2``, ``f3``, ``f4``, ``f5``.  The artifact then calls
+  the matching SYCL kernels.  LAMMPS refuses an artifact that names an
+  operator the build did not link.
+* ``UMA_NITRO_FUSED_LAYERS`` is ``all`` or a list of layer indices, and
+  requires ``UMA_NITRO_FUSED``.
+* ``UMA_NITRO_MERGE_MOLE=1`` folds the mixture-of-experts coefficients
+  into the weights at export.  It requires ``EXPORT_ATOMS``, since the
+  folded artifact is valid only for that composition, charge, and spin.
+  LAMMPS refuses to load it for a different one.
+
+Run time:
+
+* ``UMA_NITRO_N1=1`` builds the neighbor graph with a device cell list
+  instead of on the host.  ``UMA_NITRO_N1B=1`` also runs the candidate
+  pair search on the device (XPU only).  ``UMA_NITRO_N1_CELL_CAP``
+  sets the cell occupancy limit; a run that exceeds it stops with an
+  error.
+
+On the NaCl test cell, 12 tiles, ``UMA_NITRO_FUSED=f1,f2,f4,f5`` with
+``UMA_NITRO_FUSED_LAYERS=all`` and ``UMA_NITRO_MERGE_MOLE=1`` took the
+step time from 826 ms to 662 ms.
+
+Artifact cleanup
+""""""""""""""""
+
+An exported artifact is large (the weights of the traced model, once per
+MPI rank in a graph-parallel export) and is valid only for the atom count
+and world size it was traced for, so it is often single-use.  With
+*cleanup yes* the files are removed when LAMMPS destroys the pair style:
+at the end of the input script, on a later *pair_style* command, or on
+*clear*.  The artifact has been fully loaded into memory by then, so a
+running simulation is never affected.
+
+Only the files the exporters write are removed: ``metadata.json``,
+``model_traced.pt``, ``model_block_*.pt``, ``model_chunk_*.pt``,
+``model_edgedeg_chunk.pt``, ``model_mp_*.pt`` and the ``*_report.json``
+files.  The ``w{W}/r{R}/`` directories and the artifact directory are
+removed only if that leaves them empty.  Any other file, such as logs or
+files you added, is kept.  Symbolic links are never followed, and a
+directory without ``metadata.json`` is left alone.
+
+Nothing is removed if the artifact failed to load, if LAMMPS stops with an
+error, or if the job is killed, so a failed run keeps its artifact for
+inspection.  With more than one MPI rank, each rank removes its own
+``w{W}/r{R}`` directory and rank 0 then removes the shared files.  A
+failure to delete is reported as a count in the log and does not stop
+LAMMPS.
+
+Do not use *cleanup yes* on an artifact directory that other jobs share or
+that you want to reuse.  Within one input script, an artifact is gone after
+a later *pair_style* or *clear* command, so a second *pair_coeff* that names
+the same directory fails to load.  Put *cleanup yes* only on the last
+*pair_style uma* command that uses the artifact.
+
 Mixing, shift, table, tail correction, restart, rRESPA info
 """""""""""""""""""""""""""""""""""""""""""""""""""""""""""
 
@@ -171,7 +242,7 @@ Related commands
 Default
 """""""
 
-precision = double, devices = 1, virial = auto, ac = off, decomp = graph, neigh = lammps
+precision = double, devices = 1, virial = auto, ac = off, decomp = graph, neigh = lammps, cleanup = no
 
 ----------
 

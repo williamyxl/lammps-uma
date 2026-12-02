@@ -21,6 +21,7 @@ newton off
 | `ac` | `off` / `chunk` / `block` / `full` | `off` (required for NPT) |
 | `decomp` | `graph` / `spatial` | `graph` (MPI graph-parallel) |
 | `neigh` | `lammps` / `engine` | `lammps` |
+| `cleanup` | `yes` / `no` | `no` (`yes` deletes the exported artifact at teardown) |
 
 `pair_coeff` names a TorchScript **artifact directory**. LAMMPS does not
 import FairChem at run time. Runtime knobs are pair_style keywords only.

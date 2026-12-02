@@ -1,8 +1,11 @@
 #include "uma/metadata.h"
 #include "uma/runtime_config.h"
 
+#include <ATen/core/dispatch/Dispatcher.h>
+
 #include <cstdlib>
 #include <fstream>
+#include <iostream>
 #include <stdexcept>
 #include <string>
 
@@ -163,6 +166,53 @@ ArtifactMetadata load_artifact_metadata(const std::string& metadata_path) {
           "metadata.json (" + metadata_path + "): incoherent world/rank (world=" +
           std::to_string(world) + ", rank=" + std::to_string(rank) + ")");
     }
+  }
+
+  // Absent or empty means the stock graph. A listed op must
+  // have its schema linked into this binary.
+  meta.nitro_fused = opt_string(j, "nitro_fused");
+  meta.nitro_fused_layers = opt_string(j, "nitro_fused_layers");
+  if (!meta.nitro_fused.empty()) {
+    std::string cur;
+    auto check_one = [&](const std::string& tok) {
+      if (tok.empty()) return;
+      const std::string qual = "uma_n5::" + tok;
+      try {
+        (void)c10::Dispatcher::singleton().findSchemaOrThrow(qual.c_str(), "");
+      } catch (const std::exception&) {
+        throw std::runtime_error("N53_REFUSE op=" + tok + " is not linked (" +
+                                 metadata_path + ")");
+      }
+    };
+    for (char c : meta.nitro_fused) {
+      if (c == ',') {
+        check_one(cur);
+        cur.clear();
+      } else if (c != ' ') {
+        cur.push_back(c);
+      }
+    }
+    check_one(cur);
+  }
+  std::cerr << "N53_FUSED requested=" << meta.nitro_fused << "\n" << std::flush;
+
+  // A folded artifact is valid for one composition only.
+  if (j.contains("nitro_merge_mole") && j["nitro_merge_mole"].is_object()) {
+    const auto& m = j["nitro_merge_mole"];
+    meta.nitro_merge_mole = true;
+    if (!m.contains("composition") || !m["composition"].is_object() ||
+        m["composition"].empty()) {
+      throw std::runtime_error("N4_REFUSE metadata.json (" + metadata_path +
+                               "): nitro_merge_mole has no composition");
+    }
+    for (auto it = m["composition"].begin(); it != m["composition"].end(); ++it) {
+      meta.merge_composition[std::stoi(it.key())] = it.value().get<long long>();
+    }
+    meta.merge_charge = m.value("charge", 0);
+    meta.merge_spin = m.value("spin", 0);
+    std::cerr << "N4_MERGE_MOLE composition_elements=" << meta.merge_composition.size()
+              << " charge=" << meta.merge_charge << " spin=" << meta.merge_spin << "\n"
+              << std::flush;
   }
 
   return meta;

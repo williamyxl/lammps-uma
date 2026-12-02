@@ -76,7 +76,17 @@ def load_prepared_hydra_model(
         torch.set_default_dtype(prev_dtype)
 
     model.eval()
-    model.prepare_for_inference(sample_data, settings)
+    if getattr(settings, "merge_mole", False):
+        # merge_MOLE_model builds a new backbone from the process default dtype.
+        # Keep it at the run precision (FP64), or the weights are truncated to FP32.
+        _prev = torch.get_default_dtype()
+        torch.set_default_dtype(settings.base_precision_dtype)
+        try:
+            model.prepare_for_inference(sample_data, settings)
+        finally:
+            torch.set_default_dtype(_prev)
+    else:
+        model.prepare_for_inference(sample_data, settings)
     disable_derivative_regression(model)
     model.to(device)
     return model, checkpoint, None
