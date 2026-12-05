@@ -40,9 +40,9 @@ namespace LAMMPS_NS {
 
 class PairUMA : public Pair {
  public:
-  // Supported: PRECISION_DOUBLE (FP64 positions, energy, forces).
-  // PRECISION_MIXED is retained only so older inputs fail with a clear error.
-  enum Precision { PRECISION_MIXED = 0, PRECISION_DOUBLE = 1 };
+  // PRECISION_SINGLE: LAMMPS host buffers stay double; model E+F is FP32.
+  // PRECISION_DOUBLE: model E+F is FP64.
+  enum Precision { PRECISION_SINGLE = 0, PRECISION_DOUBLE = 1 };
   // pair_style keywords (defaults match the former UMA_* names).
   enum VirialMode { VIRIAL_AUTO = 0, VIRIAL_YES = 1, VIRIAL_NO = 2 };
   enum AcMode { AC_OFF = 0, AC_CHUNK = 1, AC_BLOCK = 2, AC_FULL = 3 };
@@ -141,7 +141,7 @@ class PairUMA : public Pair {
   std::string artifact_dir;
   int *map;    // map type -> atomic number (0 unused)
   double cutoff;
-  int precision;    // PRECISION_MIXED or PRECISION_DOUBLE
+  int precision;    // PRECISION_SINGLE or PRECISION_DOUBLE
   int num_devices;  // graph-parallel GPU count (1 = traced Predictor)
   // Multi-node: one MPI rank per GPU. Each rank evaluates its own LAMMPS
   // subdomain and contributes E/F for the atoms it owns; the global energy is

@@ -29,8 +29,8 @@ struct Prediction {
 /// GPU-persistent UMA inference: energy + forces via autograd on energy.
 ///
 /// Compute dtype (positions, cell, energy) is set from artifact metadata.
-/// LAMMPS pair_style uma is FP64-only; set_compute_dtype(kFloat32) is rejected
-/// for FP64 artifacts. Forces are always FP64.
+/// pair_style uma precision single|double must match that dtype. Forces are
+/// widened to float64 only when copied into LAMMPS.
 ///
 /// ``num_devices == 1``: TorchScript ``model_traced.pt`` on a single device.
 /// ``num_devices > 1``: ``GraphParallelRuntime`` → C++ LibTorch MP

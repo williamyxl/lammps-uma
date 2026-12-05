@@ -73,9 +73,9 @@ inline void pad_edges_to_capacity(torch::Tensor& edge_index,
   const auto opts_i =
       torch::TensorOptions().dtype(torch::kLong).device(edge_index.device());
   const auto opts_f =
-      cell_offsets.defined() && cell_offsets.numel() > 0
-          ? cell_offsets.options()
-          : torch::TensorOptions().dtype(torch::kFloat64).device(edge_index.device());
+      cell_offsets.defined()
+          ? torch::TensorOptions().dtype(cell_offsets.scalar_type()).device(edge_index.device())
+          : torch::TensorOptions().dtype(torch::kFloat32).device(edge_index.device());
   const int64_t n_pad = capacity - e;
   auto pad_eidx = torch::full({2, n_pad}, pad_atom, opts_i);
   // Large integer-like shift in float coff space (model does coff @ cell).

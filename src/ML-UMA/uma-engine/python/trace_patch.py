@@ -247,6 +247,7 @@ def _restore_shape_patches() -> None:
 
 
 _CKPT_PASSTHROUGH_RESTORE: list = []
+_REDUCE_DTYPE_RESTORE: list = []
 
 
 def _install_checkpoint_passthrough() -> None:
@@ -282,6 +283,55 @@ def _restore_checkpoint_passthrough() -> None:
         _CKPT_PASSTHROUGH_RESTORE.pop()()
 
 
+def _reduce_node_to_system_model_dtype(node_values, batch, num_systems):
+    """Same as FairChem reduce_node_to_system, but the accumulator dtype follows
+    the node values (FP32 export must not widen the energy sum to float64)."""
+    from fairchem.core.common import gp_utils
+
+    output_shape = (num_systems,) + node_values.shape[1:]
+    system_values = torch.zeros(
+        output_shape,
+        device=node_values.device,
+        dtype=node_values.dtype,
+    )
+    if node_values.dim() == 1:
+        system_values.index_add_(0, batch, node_values.to(system_values.dtype))
+    else:
+        flat_node = node_values.view(node_values.shape[0], -1)
+        flat_system = system_values.view(num_systems, -1)
+        flat_system.index_add_(0, batch, flat_node.to(flat_system.dtype))
+        system_values = flat_system.view(output_shape)
+    if gp_utils.initialized():
+        reduced = gp_utils.reduce_from_model_parallel_region(system_values)
+    else:
+        reduced = system_values
+    return reduced, system_values
+
+
+def _install_reduce_model_dtype() -> None:
+    """Keep the energy (and stress) reduction in the model dtype."""
+    if _REDUCE_DTYPE_RESTORE:
+        return
+    import fairchem.core.models.uma.escn_md as escn_md
+    import fairchem.core.models.uma.outputs as outputs
+
+    orig_out = outputs.reduce_node_to_system
+    orig_escn = getattr(escn_md, "reduce_node_to_system", orig_out)
+    outputs.reduce_node_to_system = _reduce_node_to_system_model_dtype
+    escn_md.reduce_node_to_system = _reduce_node_to_system_model_dtype
+    _REDUCE_DTYPE_RESTORE.append(
+        lambda: setattr(outputs, "reduce_node_to_system", orig_out)
+    )
+    _REDUCE_DTYPE_RESTORE.append(
+        lambda: setattr(escn_md, "reduce_node_to_system", orig_escn)
+    )
+
+
+def _restore_reduce_model_dtype() -> None:
+    while _REDUCE_DTYPE_RESTORE:
+        _REDUCE_DTYPE_RESTORE.pop()()
+
+
 def apply_trace_patches(shape_generic: bool = False,
                         checkpoint_passthrough: bool = False) -> None:
     global _ORIG_AXIS_ANGLE, _ORIG_EULER, _ORIG_EULER_CG
@@ -290,6 +340,7 @@ def apply_trace_patches(shape_generic: bool = False,
     _assert_fairchem_version()
 
     MOLE.forward = mole_forward_traceable
+    _install_reduce_model_dtype()
 
     if checkpoint_passthrough:
         _install_checkpoint_passthrough()
@@ -335,6 +386,7 @@ def restore_trace_patches() -> None:
     MOLE.forward = _ORIGINAL_MOLE_FORWARD
 
     _restore_checkpoint_passthrough()
+    _restore_reduce_model_dtype()
 
     # Restore shape-generic patches (if any) and rebind escn_md name.
     if _SHAPE_PATCH_RESTORE:

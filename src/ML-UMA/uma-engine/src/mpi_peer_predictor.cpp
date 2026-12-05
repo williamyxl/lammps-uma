@@ -113,8 +113,8 @@ std::unique_ptr<MpiPeerPredictor> MpiPeerPredictor::create(
     torch::ScalarType compute_dtype, int comm_f) {
   if (world < 2) throw std::runtime_error("MpiPeerPredictor requires world >= 2");
   if (rank < 0 || rank >= world) throw std::runtime_error("MpiPeerPredictor: bad rank");
-  if (compute_dtype != torch::kFloat64)
-    throw std::runtime_error("MpiPeerPredictor: FP64 only");
+  if (compute_dtype != torch::kFloat64 && compute_dtype != torch::kFloat32)
+    throw std::runtime_error("MpiPeerPredictor: float32 or float64 only");
 #if !defined(UMA_ENGINE_USE_XPU)
   if (nccl_unique_id == nullptr)
     throw std::runtime_error("MpiPeerPredictor: null nccl id (rank0 make + MPI_Bcast)");
@@ -281,7 +281,7 @@ std::unique_ptr<MpiPeerPredictor> MpiPeerPredictor::create(
     // all_reduce a 2-vector [mode_bits, retain_k]; SUM must equal world*local.
     auto agree_t = torch::tensor({static_cast<double>(local_mode),
                                   static_cast<double>(retain_k)},
-                                 torch::TensorOptions().dtype(torch::kFloat64)
+                                 torch::TensorOptions().dtype(compute_dtype)
                                      .device(self->impl_->device));
     auto sum_t = self->impl_->slot->all_reduce(rank, agree_t).to(torch::kCPU);
     const double sum_mode = sum_t[0].item<double>();
@@ -435,7 +435,7 @@ Prediction MpiPeerPredictor::predict_host_body(int n, const double* pos_xyz,
     {
       const int over_local = (e_now > metadata_.edge_pad_cap) ? 1 : 0;
       auto over_t = torch::tensor({static_cast<double>(over_local)},
-                                  torch::TensorOptions().dtype(torch::kFloat64)
+                                  torch::TensorOptions().dtype(dtype)
                                       .device(dev));
       const double any_over =
           I.slot->all_reduce(rank_, over_t).to(torch::kCPU).item<double>();
@@ -537,7 +537,7 @@ Prediction MpiPeerPredictor::predict_host_body(int n, const double* pos_xyz,
   if (want_virial) grad_inputs.push_back(cell_leaf);
   auto grads = torch::autograd::grad({e_for_grad}, grad_inputs, {}, false, false,
                                      /*allow_unused=*/want_virial);
-  auto forces = (-grads[0]).to(torch::kFloat64).contiguous();
+  auto forces = (-grads[0]).contiguous();
   if (perf) device_synchronize(dev);
   auto t_bwd = clk::now();
   // In-graph collectives only. The force and virial all-reduces below also
@@ -554,7 +554,7 @@ Prediction MpiPeerPredictor::predict_host_body(int n, const double* pos_xyz,
     ::uma::uma_peer::peer_split_read_reset(ag_wait, ag_drain, ar_wait,
                                               ar_drain);
 
-  // Sum force shards across all W GPUs (NCCL).
+  // Sum force shards across all W GPUs (same dtype as the model).
   forces = PeerContext::instance().slot().all_reduce(rank_, forces);
   forces = forces.to(torch::kFloat64).contiguous();
   if (perf) device_synchronize(dev);
@@ -572,19 +572,15 @@ Prediction MpiPeerPredictor::predict_host_body(int n, const double* pos_xyz,
   if (want_virial) {
     torch::Tensor dE_dcell_local =
         (grads.size() > 1 && grads[1].defined())
-            ? grads[1].to(torch::kFloat64)
-            : torch::zeros({3, 3}, torch::TensorOptions().dtype(torch::kFloat64)
-                                       .device(dev));
-    // reduce the cell gradient across ranks (same collective as forces)
-    auto dE_dcell = PeerContext::instance().slot().all_reduce(
-        rank_, dE_dcell_local.to(forces.dtype())).to(torch::kFloat64);
-    // dE/dpos GLOBAL = -forces (already reduced). pos is the same on every rank.
-    auto pos64 = pos_grad.detach().to(torch::kFloat64);        // [N,3]
-    auto dE_dpos = (-forces).to(torch::kFloat64);              // [N,3] GLOBAL
-    auto Wp = torch::matmul(pos64.t(), dE_dpos);               // [3,3]
-    auto cell64 = cell_leaf.detach().to(torch::kFloat64);      // [3,3]
-    auto Wc = torch::matmul(cell64.t(), dE_dcell);             // [3,3]
-    virial_W = (-0.5) * ((Wp + Wc) + (Wp + Wc).t());           // symmetrize + sign
+            ? grads[1]
+            : torch::zeros({3, 3}, torch::TensorOptions().dtype(dtype).device(dev));
+    auto dE_dcell = PeerContext::instance().slot().all_reduce(rank_, dE_dcell_local);
+    auto pos_m = pos_grad.detach();
+    auto dE_dpos = -forces.to(dtype);
+    auto Wp = torch::matmul(pos_m.t(), dE_dpos);
+    auto cell_m = cell_leaf.detach();
+    auto Wc = torch::matmul(cell_m.t(), dE_dcell);
+    virial_W = (-0.5) * ((Wp + Wc) + (Wp + Wc).t());
   }
   if (perf) device_synchronize(dev);
   auto t_vir = clk::now();
@@ -593,7 +589,7 @@ Prediction MpiPeerPredictor::predict_host_body(int n, const double* pos_xyz,
   out.energy = energy.reshape({-1})[0].item<double>();
   out.forces = forces;
   if (want_virial && virial_W.defined()) {
-    auto Wc = virial_W.to(torch::kCPU).contiguous();
+    auto Wc = virial_W.to(torch::kFloat64).to(torch::kCPU).contiguous();
     auto a = Wc.accessor<double, 2>();
     out.has_virial = true;
     out.virial[0] = a[0][0];  // xx

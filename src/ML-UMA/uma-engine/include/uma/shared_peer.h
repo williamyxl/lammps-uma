@@ -633,7 +633,7 @@ class SharedPeerGatherSlot {
 #endif
     if (shm_ && shm_->transport == kTransportNccl) {
 #if defined(UMA_ENGINE_USE_NCCL) && defined(UMA_ENGINE_USE_CUDA)
-      auto t = torch::zeros({1}, torch::dtype(torch::kFloat64)
+      auto t = torch::zeros({1}, torch::dtype(torch::kFloat32)
                                      .device(torch::Device(torch::kCUDA, 0)));
       (void)all_reduce_nccl_(rank, t);
       return;
@@ -642,7 +642,7 @@ class SharedPeerGatherSlot {
       throw std::runtime_error("SharedPeerGatherSlot: nccl barrier without NCCL/CUDA");
 #endif
     }
-    auto opts = torch::TensorOptions().dtype(torch::kFloat64);
+    auto opts = torch::TensorOptions().dtype(torch::kFloat32);
 #if defined(UMA_ENGINE_USE_CUDA)
     if (shm_ && shm_->transport == kTransportCudaIpc && torch::cuda::is_available()) {
       opts = opts.device(torch::Device(torch::kCUDA, 0));
@@ -732,7 +732,7 @@ class SharedPeerGatherSlot {
     torch::Device dev(torch::kCUDA, 0);
     auto gpu = local.detach();
     if (!gpu.defined()) {
-      return torch::empty({0}, torch::dtype(torch::kFloat64).device(dev));
+      return torch::empty({0}, torch::dtype(torch::kFloat32).device(dev));
     }
     if (!gpu.is_cuda()) gpu = gpu.to(dev);
     return gpu.contiguous();
@@ -993,7 +993,7 @@ class SharedPeerGatherSlot {
     torch::Device dev(torch::kCUDA, 0);
     auto gpu = local.detach();
     if (!gpu.defined()) {
-      gpu = torch::empty({0}, torch::dtype(torch::kFloat64).device(dev));
+      gpu = torch::empty({0}, torch::dtype(torch::kFloat32).device(dev));
     } else if (!gpu.is_cuda()) {
       gpu = gpu.to(dev);
     }

@@ -101,7 +101,12 @@ def main() -> int:
     from uma_peer_ops import (install_export_ops, patch_fairchem_gp_utils,
                               set_export_rank)
 
-    dtype = "float64"; torch_dtype = torch.float64
+    dtype = os.environ.get("UMA_EXPORT_DTYPE", "float32").strip()
+    if dtype not in ("float32", "float64"):
+        raise SystemExit(
+            f"UMA_EXPORT_DTYPE={dtype!r}: expected float32 or float64")
+    torch_dtype = getattr(torch, dtype)
+    print(f"EXPORT_DTYPE={dtype}", flush=True)
     install_export_ops()
     # Trace device. Default XPU (baked constants live on xpu:0, matching runtime).
     # TRACE_DEV=cpu (path d) traces on CPU (unlimited RAM for large-N shards),
