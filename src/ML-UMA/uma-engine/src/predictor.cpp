@@ -604,18 +604,17 @@ Prediction Predictor::predict_body() {
   if (want_virial_) {
     // W_ab = -( sum_i pos_i,a (dE/dpos_i)_b + sum_k cell_k,a (dE/dcell_k)_b ),
     // symmetrized. dE/dpos = grads[0] (== -forces); dE/dcell = grads[1].
-    auto dE_dpos = grads[0].to(torch::kFloat64);          // [N,3]
-    auto pos64 = pos_grad.detach().to(torch::kFloat64);   // [N,3]
-    // sum_i pos_i,a * dE/dpos_i,b  ->  [3,3] = pos^T @ dE_dpos
-    auto Wp = torch::matmul(pos64.t(), dE_dpos);          // [3,3]
+    auto dE_dpos = grads[0];
+    auto pos_m = pos_grad.detach();
+    auto Wp = torch::matmul(pos_m.t(), dE_dpos);
     auto W = Wp;
     if (grads.size() > 1 && grads[1].defined()) {
-      auto dE_dcell = grads[1].to(torch::kFloat64);       // [3,3]
-      auto cell64 = cell_grad.detach().to(torch::kFloat64);
-      W = W + torch::matmul(cell64.t(), dE_dcell);        // + sum_k cell_k,a dE/dcell_k,b
+      auto dE_dcell = grads[1];
+      auto cell_m = cell_grad.detach();
+      W = W + torch::matmul(cell_m.t(), dE_dcell);
     }
-    W = (-0.5) * (W + W.t());                             // symmetrize, sign
-    auto Wc = W.to(torch::kCPU).contiguous();
+    W = (-0.5) * (W + W.t());
+    auto Wc = W.to(torch::kFloat64).to(torch::kCPU).contiguous();
     auto a = Wc.accessor<double, 2>();
     out.has_virial = true;
     out.virial[0] = a[0][0];  // xx

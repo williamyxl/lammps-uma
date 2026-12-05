@@ -140,8 +140,8 @@ std::unique_ptr<LibtorchMpRuntime> LibtorchMpRuntime::try_create(
   if (num_devices < 2) {
     throw std::runtime_error("LibtorchMpRuntime requires num_devices > 1");
   }
-  if (compute_dtype != torch::kFloat64) {
-    throw std::runtime_error("LibtorchMpRuntime: FP64 only");
+  if (compute_dtype != torch::kFloat64 && compute_dtype != torch::kFloat32) {
+    throw std::runtime_error("LibtorchMpRuntime: float32 or float64 only");
   }
   if (!artifacts_present(artifact_dir, num_devices)) {
     return nullptr;

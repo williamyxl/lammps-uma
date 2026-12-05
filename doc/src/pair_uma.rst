@@ -15,8 +15,9 @@ Syntax
   .. parsed-literal::
 
      keyword = *precision* or *devices* or *virial* or *ac* or *decomp* or *neigh* or *cleanup*
-       *precision* value = *double*
-         *double* = FP64 positions, energy, and forces (required)
+        *precision* value = *double* or *single*
+          *double* = FP64 model (default; host buffers stay double)
+          *single* = FP32 model (host buffers stay double)
        *devices* value = N
          N = number of GPU devices for same-node graph-parallel workers (default 1)
        *virial* value = *auto* or *yes* or *no*
@@ -117,9 +118,12 @@ the path for the artifact directory.
 Precision
 """""""""
 
-Only ``precision double`` is supported.  The pair style and the
-TorchScript artifact must both be FP64.  ``precision mixed`` is refused.
-Do not enable TF32, mixed precision, or ``torch.compile`` for this style.
+``precision double`` (default) and ``precision single`` are both
+supported.  The artifact dtype must match: export with
+``UMA_EXPORT_DTYPE=float32`` (or ``float64``) and run with the same
+``precision`` value.  LAMMPS host buffers (positions and forces) stay
+FP64 in either case; only the model inference dtype changes.  Do not
+enable TF32, mixed precision, or ``torch.compile`` for this style.
 
 The *devices* keyword selects same-node graph-parallel **fork** workers
 (one MPI rank, N devices).  Multi-node / multi-rank runs use **one MPI

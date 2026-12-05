@@ -190,7 +190,7 @@ class PeerGatherSlot {
 
   // Barrier only (exchange ignored payloads).
   void barrier(int rank) {
-    auto dummy = torch::empty({0}, torch::TensorOptions().dtype(torch::kFloat64));
+    auto dummy = torch::empty({0}, torch::TensorOptions().dtype(torch::kFloat32));
     if (torch::cuda::is_available() && rank >= 0) {
       dummy = dummy.to(torch::Device(torch::kCUDA, rank));
     }

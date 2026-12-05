@@ -225,22 +225,12 @@ void PairUMA::compute(int eflag, int vflag)
   const double ylo = domain->boxlo[1];
   const double zlo = domain->boxlo[2];
   const bool use_f64 = (precision == PRECISION_DOUBLE);
-  if (use_f64) {
-    pos_buf_d.resize(static_cast<size_t>(nlocal) * 3);
-    for (int i = 0; i < nlocal; i++) {
-      pos_buf_d[3 * i + 0] = x[i][0] - xlo;
-      pos_buf_d[3 * i + 1] = x[i][1] - ylo;
-      pos_buf_d[3 * i + 2] = x[i][2] - zlo;
-      z_buf[i] = map[type[i]];
-    }
-  } else {
-    pos_buf.resize(static_cast<size_t>(nlocal) * 3);
-    for (int i = 0; i < nlocal; i++) {
-      pos_buf[3 * i + 0] = static_cast<float>(x[i][0] - xlo);
-      pos_buf[3 * i + 1] = static_cast<float>(x[i][1] - ylo);
-      pos_buf[3 * i + 2] = static_cast<float>(x[i][2] - zlo);
-      z_buf[i] = map[type[i]];
-    }
+  pos_buf_d.resize(static_cast<size_t>(nlocal) * 3);
+  for (int i = 0; i < nlocal; i++) {
+    pos_buf_d[3 * i + 0] = x[i][0] - xlo;
+    pos_buf_d[3 * i + 1] = x[i][1] - ylo;
+    pos_buf_d[3 * i + 2] = x[i][2] - zlo;
+    z_buf[i] = map[type[i]];
   }
 
   // ASE/FairChem cell rows; LAMMPS triclinic uses (lx,xy,xz / 0,ly,yz / 0,0,lz).
@@ -336,21 +326,14 @@ void PairUMA::run_compute_single_tile(int /*eflag*/, int /*vflag*/, int nlocal,
     //   edge_vec = pos[jr] + offset@cell - pos[i] == x[j] - x[i]
     // matches the LAMMPS minimum-image displacement (== vesin geometry).
     const int64_t E = build_ext_graph(nlocal);
-    if (use_f64)
-      result = predictor->predict_host_extgraph(
-          nlocal, pos_buf_d.data(), z_buf.data(), cell_buf, pbc_buf, E,
-          ext_edge_index_.data(), ext_cell_offsets_.data(), force_buf.data());
-    else
-      error->all(FLERR,
-                 "Pair style uma: LAMMPS-neighbor-list path requires precision "
-                 "double; use 'neigh engine' only as a debug fallback");
-  } else if (use_f64) {
+    result = predictor->predict_host_extgraph(
+        nlocal, pos_buf_d.data(), z_buf.data(), cell_buf, pbc_buf, E,
+        ext_edge_index_.data(), ext_cell_offsets_.data(), force_buf.data());
+  } else {
     result = predictor->predict_host(nlocal, pos_buf_d.data(), z_buf.data(), cell_buf, pbc_buf,
                                      force_buf.data());
-  } else {
-    result = predictor->predict_host(nlocal, pos_buf.data(), z_buf.data(), cell_buf, pbc_buf,
-                                     force_buf.data());
   }
+  (void)use_f64;
   for (int i = 0; i < nlocal; i++) {
     f[i][0] += force_buf[3 * i + 0];
     f[i][1] += force_buf[3 * i + 1];
@@ -377,8 +360,7 @@ void PairUMA::run_compute_gp(int /*eflag*/, int /*vflag*/, int nlocal, bool use_
   // Gather the global atom set TAG-ORDERED so every rank builds a bitwise
   // identical graph (vesin output depends on atom order, and a differing
   // order across ranks would silently desynchronise the edge shards).
-  if (!use_f64)
-    error->all(FLERR, "Pair style uma: multi-node requires precision double");
+  (void)use_f64;
 
   // Validate the peer predictor BEFORE the four
   // MPI_Allgather(v) collectives below. The check used to live after them, so a
@@ -502,13 +484,12 @@ void PairUMA::run_compute_gp(int /*eflag*/, int /*vflag*/, int nlocal, bool use_
 
 void PairUMA::settings(int narg, char **arg)
 {
-  // pair_style uma [precision double] [devices N]
+  // pair_style uma [precision single|double] [devices N]
   //               [virial auto|yes|no] [ac off|chunk|block|full]
   //               [decomp graph|spatial] [neigh lammps|engine]
   //               [cleanup yes|no]
-  // FP64 only. "precision mixed" is refused: the default neighbor-list path
-  // requires double, multi-node/DD require double, and FP64 artifacts reject
-  // a float32 compute dtype in Predictor::set_compute_dtype().
+  // Host positions/forces stay double (LAMMPS). Model inference follows
+  // precision: single = FP32 artifact, double = FP64 artifact.
   precision = PRECISION_DOUBLE;
   num_devices = 1;
   devices_explicit = false;
@@ -523,14 +504,13 @@ void PairUMA::settings(int narg, char **arg)
   while (iarg < narg) {
     if (strcmp(arg[iarg], "precision") == 0) {
       if (iarg + 2 > narg) error->all(FLERR, "Illegal pair_style uma command");
-      if (strcmp(arg[iarg + 1], "mixed") == 0)
-        error->all(FLERR,
-                   "Pair style uma: precision mixed is not supported; use "
-                   "precision double with an FP64 TorchScript artifact");
+      if (strcmp(arg[iarg + 1], "single") == 0)
+        precision = PRECISION_SINGLE;
       else if (strcmp(arg[iarg + 1], "double") == 0)
         precision = PRECISION_DOUBLE;
       else
-        error->all(FLERR, "Illegal pair_style uma precision {}; expected double",
+        error->all(FLERR,
+                   "Illegal pair_style uma precision {}; expected single or double",
                    arg[iarg + 1]);
       iarg += 2;
     } else if (strcmp(arg[iarg], "devices") == 0) {
@@ -588,10 +568,9 @@ void PairUMA::settings(int narg, char **arg)
     } else if (strcmp(arg[iarg], "double") == 0) {
       precision = PRECISION_DOUBLE;
       iarg += 1;
-    } else if (strcmp(arg[iarg], "mixed") == 0) {
-      error->all(FLERR,
-                 "Pair style uma: precision mixed is not supported; use "
-                 "precision double with an FP64 TorchScript artifact");
+    } else if (strcmp(arg[iarg], "single") == 0) {
+      precision = PRECISION_SINGLE;
+      iarg += 1;
     } else {
       error->all(FLERR, "Illegal pair_style uma command");
     }
@@ -793,8 +772,6 @@ bool PairUMA::init_mpi_peer()
   // ACTIVATIONS are ~O(N/world); the assembled system + Allgather comm are O(N)
   // per rank. The activation saving lets systems too big for one GPU's
   // activation memory run across nodes (full O(N/world) is the DD path's goal).
-  if (precision != PRECISION_DOUBLE)
-    error->all(FLERR, "Pair style uma: multi-node requires precision double");
   try {
     const int mn_w = comm->nprocs;   // world SIZE (not the MPI_Comm `world`)
     const int rank = comm->me;
@@ -826,13 +803,15 @@ bool PairUMA::init_mpi_peer()
     // Load metadata (all ranks) for cutoff + normalizer + refs.
     auto metadata = uma::load_artifact_metadata(artifact_dir + "/metadata.json");
     cutoff = metadata.cutoff;
+    const auto want =
+        (precision == PRECISION_DOUBLE) ? torch::kFloat64 : torch::kFloat32;
 
 #if defined(UMA_ENGINE_USE_XPU)
     // XPU transport (host-staged MPI or XCCL) bootstraps over MPI_COMM_WORLD;
     // no NCCL unique-id exchange needed.
       mpi_peer = uma::MpiPeerPredictor::create(
                      artifact_dir, metadata, mn_w, rank, device_index,
-                     /*nccl_unique_id=*/nullptr, torch::kFloat64,
+                     /*nccl_unique_id=*/nullptr, want,
                      /*comm_f=*/MPI_Comm_c2f(world));  // LAMMPS world
 #else
     // NCCL id: rank 0 generates, MPI_Bcast to all, then collective create.
@@ -845,7 +824,7 @@ bool PairUMA::init_mpi_peer()
 
       mpi_peer = uma::MpiPeerPredictor::create(
                      artifact_dir, metadata, mn_w, rank, device_index,
-                     nccl_id.data(), torch::kFloat64,
+                     nccl_id.data(), want,
                      /*comm_f=*/MPI_Comm_c2f(world));  // LAMMPS world
 #endif
     if (screen)
@@ -854,8 +833,9 @@ bool PairUMA::init_mpi_peer()
               rank, mn_w, local_rank, device_index);
     utils::logmesg(lmp,
                    "Pair uma: multi-node edge-parallel, world={} artifact '{}' "
-                   "cutoff={:.3f} precision=double\n",
-                   mn_w, artifact_dir, cutoff);
+                   "cutoff={:.3f} precision={}\n",
+                   mn_w, artifact_dir, cutoff,
+                   (precision == PRECISION_DOUBLE) ? "double" : "single");
     return true;
   } catch (const LAMMPSException &) {
     // A LAMMPS error thrown inside this try (e.g. error->all above) is
@@ -904,9 +884,9 @@ void PairUMA::load_predictor()
     }
     utils::logmesg(lmp,
                    "Pair uma: loaded artifact '{}' cutoff={:.3f} device={} precision={} "
-                   "devices={} gp={} (pos/energy {}, forces float64)\n",
+                   "devices={} gp={} (host double, model {})\n",
                    artifact_dir, cutoff, device.str(),
-                   (precision == PRECISION_DOUBLE) ? "double" : "mixed", num_devices,
+                   (precision == PRECISION_DOUBLE) ? "double" : "single", num_devices,
                    gp_label,
                    (precision == PRECISION_DOUBLE) ? "float64" : "float32");
     artifact_loaded_ = true;
@@ -930,7 +910,7 @@ void PairUMA::init_style()
     utils::logmesg(lmp,
                    "Pair uma config: precision={} devices={} virial={} ac={} "
                    "decomp={} neigh={}\n",
-                   (precision == PRECISION_DOUBLE) ? "double" : "mixed", num_devices,
+                   (precision == PRECISION_DOUBLE) ? "double" : "single", num_devices,
                    uma_virial_name(virial_mode_), uma_ac_name(ac_mode_),
                    dd_active_ ? "spatial" : "graph",
                    engine_build_graph_ ? "engine" : "lammps");

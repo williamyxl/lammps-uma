@@ -112,12 +112,9 @@ class XcclPeerImpl final : public XcclPeer {
 
   torch::Tensor all_reduce_sum(const torch::Tensor& local) override {
     auto x = local.contiguous();
-    const bool cast = x.scalar_type() != torch::kFloat64;
-    auto work = cast ? x.to(torch::kFloat64) : x;
-    if (!work.device().is_xpu()) work = work.to(torch::Device(torch::kXPU, 0));
-    work = work.contiguous();
-    auto out = torch::empty_like(work);
-    const size_t count = static_cast<size_t>(work.numel());
+    if (!x.device().is_xpu()) x = x.to(torch::Device(torch::kXPU, 0)).contiguous();
+    auto out = torch::empty_like(x);
+    const size_t count = static_cast<size_t>(x.numel());
     if (split_enabled()) {
       const double _d0 = now_ms();
       queue_->wait();
@@ -127,13 +124,12 @@ class XcclPeerImpl final : public XcclPeer {
       g_ar_wait_ms += now_ms() - _d1;
     }
     const double _t0 = now_ms();
-    ccl::allreduce(work.data_ptr(), out.data_ptr(), count,
-                   ccl::datatype::float64, ccl::reduction::sum, *comm_,
+    ccl::allreduce(x.data_ptr(), out.data_ptr(), count,
+                   ccl_dtype(x.scalar_type()), ccl::reduction::sum, *comm_,
                    *stream_)
         .wait();
     g_ar_ms += now_ms() - _t0; ++g_ar_n;
-    g_ar_bytes += static_cast<double>(count) * static_cast<double>(work.element_size());
-    if (cast) out = out.to(local.scalar_type());
+    g_ar_bytes += static_cast<double>(count) * static_cast<double>(x.element_size());
     return out.contiguous();
   }
 
